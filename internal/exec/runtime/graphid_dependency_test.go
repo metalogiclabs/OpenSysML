@@ -44,7 +44,7 @@ func TestGraphIDDependency(t *testing.T) {
 		form := encodeClosed(t, symbols.FQNOf(sym), g.Closed)
 		id, err := g.GraphID()
 		if err != nil || id.IsZero() || id != form.id {
-			t.Fatalf("%s: invalid digest %v", label, err)
+			t.Fatalf("invalid digest %v", err)
 		}
 		ctx := NewContext(model, 10000)
 		trace := NewTraceRecorder()
