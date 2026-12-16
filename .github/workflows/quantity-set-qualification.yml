@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ebc8ba09381599a8656327d8ba58b95ca15f3aee
+          ref: f07c1e975e60a318afbf4c31033ed770f00b3d47
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -34,11 +34,11 @@ jobs:
           grep -F 'set cardinality = 2, want 1' /tmp/baseline.log
       - name: Candidate source and focused regression
         run: |
-          git checkout --detach ebc8ba09381599a8656327d8ba58b95ca15f3aee
-          test "$(git rev-parse HEAD)" = ebc8ba09381599a8656327d8ba58b95ca15f3aee
-          test "$(git rev-parse HEAD^{tree})" = b90db73386606696531169eddfeeca3bf48ef2b9
+          git checkout --detach f07c1e975e60a318afbf4c31033ed770f00b3d47
+          test "$(git rev-parse HEAD)" = f07c1e975e60a318afbf4c31033ed770f00b3d47
+          test "$(git rev-parse HEAD^{tree})" = cac6a96c519ed12e420b0b40902a074122235989
           test -z "$(gofmt -l internal/exec/runtime/value.go internal/exec/runtime/value_equality.go internal/exec/runtime/quantity_set_membership_test.go)"
-          go test -count=1 -v ./internal/exec/runtime -run '^TestQuantitySet(MembershipAcrossUnits|ExactBucketsAndMixed)$'
+          go test -count=1 -v ./internal/exec/runtime -run '^(TestQuantitySet(MembershipAcrossUnits|ExactBucketsAndMixed)|TestEveryValueKindIsDispatched)$'
       - name: Build native executable
         run: |
           make build VERSION=quantity-set-qualification COMMIT="$(git rev-parse HEAD)" BUILD_TIME="$(date -u '+%Y-%m-%d_%H:%M:%S')" GO_VERSION="$(go version | awk '{print $3}')"
