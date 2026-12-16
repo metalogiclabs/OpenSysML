@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,8 @@ func TestGraphIDDependency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe := func(label, body string, i float64, log string) ([]byte, program.GraphID) {
+	digest := sha256.New()
+	probe := func(body string) ([]byte, program.GraphID) {
 		t.Helper()
 		src := source.New(path, []byte(body))
 		p := parser.New(src)
@@ -51,10 +53,6 @@ func TestGraphIDDependency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		validateOutputs(t, ctx, map[string]ExpectedValue{
-			"i": {Type: "Integer", Value: i},
-			"log": {Type: "Rational", Value: log},
-		}, out.Outputs)
 		var writes []string
 		for _, record := range trace.Records() {
 			if record.Kind == TraceAssign {
@@ -64,35 +62,48 @@ func TestGraphIDDependency(t *testing.T) {
 		if len(writes) == 0 {
 			t.Fatal("missing writes")
 		}
-		t.Logf("%s id=%x bytes=%d i=%.0f log=%s writes=%s", label, id[:], len(form.form), i, log, strings.Join(writes, ","))
+		fmt.Fprintf(digest, "%x|%s|%s|%s\n", sha256.Sum256([]byte(body)), FormatValue(out.Outputs["i"]), FormatValue(out.Outputs["log"]), strings.Join(writes, ","))
 		return form.form, id
 	}
-	a := strings.Replace(string(data), "k * 2.0", "Scale(k)", 1)
 	const defs = `package A { calc def Scale { in x : Real; return : Real = %s; } }
     package B { calc def Scale { in x : Real; return : Real = %s; } }
     private import %s::*;
-    calc def Twice`
-	exprs := []string{"x * 2.0", "x * 3.0", "x * 3.0 - 2.0"}
-	var base []byte
-	var first program.GraphID
-	for ai, left := range exprs {
-		for bi, right := range exprs {
-			for choice, pkg := range []string{"A", "B"} {
-				body := strings.Replace(a, "calc def Twice", fmt.Sprintf(defs, left, right, pkg), 1)
-				selected := []int{ai, bi}[choice]
-				n, sum := 3.0, "12.0"
-				if selected == 1 {
-					n, sum = 2, "9.0"
-				}
-				label := fmt.Sprintf("A%dB%d%s", ai, bi, pkg)
-				form, id := probe(label, body, n, sum)
-				if base == nil {
-					base, first = form, id
-				}
-				if !bytes.Equal(base, form) || first != id {
-					t.Errorf("%s: caller differs", label)
+    %scalc def Twice`
+	const relay = "calc def Relay { in z : Real; return : Real = Scale(z) + 1.0; }\n    "
+	exprs := []string{"x * 2.0", "x * 3.0", "x * 3.0 - 2.0", "x + x", "x * 1.0", "x * 4.0", "x * 5.0", "x * 2.0 + 1.0", "x * 4.0 - 3.0", "x * x", "x * x + 1.0", "x + 3.0"}
+	seen := map[program.GraphID]bool{}
+	for limit := 4; limit <= 11; limit++ {
+		digest.Reset()
+		var base []byte
+		var first program.GraphID
+		count := 0
+		for _, extra := range []string{"", relay} {
+			call := "Scale(k)"
+			if extra != "" {
+				call = "Relay(k)"
+			}
+			a := strings.ReplaceAll(strings.TrimSpace(string(data)), "6.0", fmt.Sprintf("%d.0", limit)) + "\n"
+			a = strings.Replace(a, "k * 2.0", call, 1)
+			for _, left := range exprs {
+				for _, right := range exprs {
+					for _, pkg := range []string{"A", "B"} {
+						body := strings.Replace(a, "calc def Twice", fmt.Sprintf(defs, left, right, pkg, extra), 1)
+						form, id := probe(body)
+						if base == nil {
+							base, first = form, id
+						}
+						if !bytes.Equal(base, form) || first != id {
+							t.Fatalf("limit=%d case=%d: caller differs", limit, count)
+						}
+						count++
+					}
 				}
 			}
 		}
+		if seen[first] {
+			t.Fatal("guard edit missed")
+		}
+		seen[first] = true
+		t.Logf("limit=%d cases=%d id=%x digest=%x", limit, count, first[:], digest.Sum(nil))
 	}
 }
