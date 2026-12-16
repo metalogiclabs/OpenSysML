@@ -1,0 +1,55 @@
+name: Quantity set native qualification
+on:
+  push:
+    branches:
+      - qualification/quantity-set-native
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9aaf82e9a0e2ab5471b252a4aecf8bd5fb3d1eed
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Download modules
+        run: go mod download
+      - name: Confirm baseline failure
+        run: |
+          git checkout --detach 0acf5a733bdfa76b6cb910c9846d21cf1a882958
+          set +e
+          go test -count=1 -v ./internal/exec/runtime -run '^TestQuantitySetMembershipAcrossUnits$' > /tmp/baseline.log 2>&1
+          status=$?
+          set -e
+          cat /tmp/baseline.log
+          test "$status" -ne 0
+          grep -F 'set membership = false, want true' /tmp/baseline.log
+          grep -F 'set cardinality = 2, want 1' /tmp/baseline.log
+      - name: Candidate source and focused regression
+        run: |
+          git checkout --detach 9aaf82e9a0e2ab5471b252a4aecf8bd5fb3d1eed
+          test "$(git rev-parse HEAD)" = 9aaf82e9a0e2ab5471b252a4aecf8bd5fb3d1eed
+          test "$(git rev-parse HEAD^{tree})" = 5fef92dd6ac291ddd0b4bd40a51c261760524678
+          test -z "$(gofmt -l internal/exec/runtime/value_equality.go internal/exec/runtime/quantity_set_membership_test.go)"
+          go test -count=1 -v ./internal/exec/runtime -run '^TestQuantitySetMembershipAcrossUnits$'
+      - name: Build native executable
+        run: |
+          make build VERSION=quantity-set-qualification COMMIT="$(git rev-parse HEAD)" BUILD_TIME="$(date -u '+%Y-%m-%d_%H:%M:%S')" GO_VERSION="$(go version | awk '{print $3}')"
+          ./bin/sysml --version
+          sha256sum bin/sysml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quantity-set-qualification-sysml
+          path: bin/sysml
+          if-no-files-found: error
+      - name: Runtime package
+        run: go test -count=1 ./internal/exec/runtime
+      - name: Native static checks
+        run: go vet ./internal/exec/runtime
