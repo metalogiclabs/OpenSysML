@@ -71,7 +71,42 @@ jobs:
               simp only [total] at b
               omega
           
-          #print axioms key_iff
+          def jet : Nat → Seq → List Int
+            | 0, _ => []
+            | n+1, f => f 0 :: jet n (diff f)
+          
+          theorem jet_iff (n : Nat) (f g : Seq) :
+              jet n f = jet n g ↔ same n f g := by
+            induction n generalizing f g with
+            | zero =>
+              constructor
+              · intro _ i hi
+                omega
+              · intro _
+                rfl
+            | succ n ih =>
+              simp only [jet, List.cons.injEq, ih]
+              constructor
+              · rintro ⟨h0, hd⟩ i hi
+                induction i with
+                | zero => exact h0
+                | succ i prev =>
+                  have a := hd i (by omega)
+                  unfold diff at a
+                  have b := prev (by omega)
+                  omega
+              · intro h
+                refine ⟨h 0 (by omega), ?_⟩
+                intro i hi
+                unfold diff
+                rw [h (i+1) (by omega), h i (by omega)]
+          
+          theorem differences_iff (k n : Nat) (f g : Seq)
+              (hf : vanishes k f) (hg : vanishes k g) :
+              jet (min k n) f = jet (min k n) g ↔ same (n+1) (total f) (total g) :=
+            (jet_iff _ f g).trans (key_iff k n f g hf hg)
+          
+          #print axioms differences_iff
           end Replay
           LEAN
           ~/.elan/bin/lean --version
