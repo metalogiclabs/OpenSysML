@@ -88,7 +88,8 @@ func (ctx *Context) valueKey(v Value) valueKey {
 			} else {
 				q := ctx.canonicalQuantity(*v.Quantity())
 				key.strVal = q.Unit.Term.DimensionKey()
-				key.realVal = q.BaseMagnitude()
+				// Comparison can equate different rounded base magnitudes.
+				// Keep the dimension as the bucket; valueEqual compares its members.
 			}
 		}
 	case ValArray, ValVector, ValVectorQuantity, ValTensorQuantity:
