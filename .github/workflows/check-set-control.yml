@@ -1,0 +1,31 @@
+name: Check combined set benchmark control
+on:
+  push:
+    branches: [research/devin-set-control-56a9c9c8]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 56a9c9c82337bd18a0ce57bbfa8db312e0463196
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build control
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = 4a67b836683166a4fcf6083cfc8c3d5461252141
+          go build -o "$RUNNER_TEMP/sysml" ./cmd/sysml
+          sha256sum "$RUNNER_TEMP/sysml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: set-control
+          path: ${{ runner.temp }}/sysml
+          retention-days: 7
+      - run: go test -count=1 ./internal/exec/runtime
+      - run: go vet ./internal/exec/runtime
