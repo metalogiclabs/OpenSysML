@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -20,6 +19,8 @@ import (
 	"github.com/Open-MBEE/OpenSysML/internal/syntax/parser"
 	"github.com/Open-MBEE/OpenSysML/internal/syntax/source"
 )
+
+var qualificationOrder int
 
 func TestGraphIDDependency(t *testing.T) {
 	path := filepath.Join("testdata", "conformance", "action_guard_reads_calc_usage.sysml")
@@ -89,6 +90,17 @@ func TestGraphIDDependency(t *testing.T) {
 			}
 		}
 	}
+	all := make([]string,len(models))
+	ids := make([]program.GraphID,len(models))
+	full := func() time.Duration {
+		begin := time.Now()
+		for i,m := range models {all[i],ids[i]=probe(m)}
+		return time.Since(begin)
+	}
+	qualificationOrder++
+	firstFull := qualificationOrder%2 == 1
+	var fullTime time.Duration
+	if firstFull { fullTime = full() }
 	start := time.Now()
 	cmd := exec.Command("python3", "testdata/graphid_reuse.py",path)
 	cmd.Stdin = strings.NewReader(strings.Join(models,"\x00"))
@@ -112,11 +124,7 @@ func TestGraphIDDependency(t *testing.T) {
 		} else {reused[i]=reused[j]}
 	}
 	reuseTime := time.Since(start)
-	start = time.Now()
-	all := make([]string,len(models))
-	ids := make([]program.GraphID,len(models))
-	for i,m := range models {all[i],ids[i]=probe(m)}
-	fullTime := time.Since(start)
+	if !firstFull { fullTime = full() }
 	digest := sha256.New()
 	distinct := map[string]int{}
 	graphs := map[program.GraphID]bool{}
@@ -127,5 +135,5 @@ func TestGraphIDDependency(t *testing.T) {
 		graphs[ids[i]]=true
 		fmt.Fprintf(digest,"%x|%d|%s\n",sha256.Sum256([]byte(models[i])),indices[i],actual)
 	}
-	t.Logf("models=%d keys=%d outcomes=%d ids=%d full_ms=%d reuse_ms=%d group_ms=%d digest=%x",len(models),count,len(distinct),len(graphs),fullTime.Milliseconds(),reuseTime.Milliseconds(),groupTime.Milliseconds(),digest.Sum(nil))
+	t.Logf("firstFull=%t models=%d keys=%d outcomes=%d ids=%d full_ms=%d reuse_ms=%d group_ms=%d digest=%x",firstFull,len(models),count,len(distinct),len(graphs),fullTime.Milliseconds(),reuseTime.Milliseconds(),groupTime.Milliseconds(),digest.Sum(nil))
 }
