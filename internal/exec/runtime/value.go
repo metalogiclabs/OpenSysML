@@ -782,14 +782,14 @@ func (s *Set) containsKey(val Value, key valueKey, quantity bool) bool {
 // setMemberKey keeps exact quantities indexed by exact normalized magnitude.
 // Inexact quantities must also be compared to exact quantities of their dimension.
 func (ctx *Context) setMemberKey(val Value) (valueKey, bool) {
-	key := ctx.valueKey(val)
 	if val.Kind != ValQuantity || val.Quantity() == nil {
-		return key, false
+		return ctx.valueKey(val), false
 	}
 	if _, cyclic := ctx.cyclicMember(val.Quantity()); cyclic {
-		return key, false
+		return ctx.valueKey(val), false
 	}
 	q := ctx.canonicalQuantity(*val.Quantity())
+	key := valueKey{kind: ValQuantity, strVal: q.Unit.Term.DimensionKey()}
 	if q.Num.IsExact() {
 		if scale, ok := q.Unit.Term.Scale.Exact(); ok {
 			key.bigVal = scale.Mul(scale, q.Num.Rat()).RatString()

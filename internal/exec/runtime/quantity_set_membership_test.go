@@ -34,6 +34,11 @@ func TestQuantitySetMembershipAcrossUnits(t *testing.T) {
 				if got := s.Contains(pair[1]); got != tc.want {
 					t.Errorf("set membership = %v, want %v", got, tc.want)
 				}
+				other := NewSetIn(ctx)
+				other.Add(pair[1])
+				if s.Equal(other) != tc.want || other.Equal(s) != tc.want {
+					t.Errorf("singleton set equality should be %v", tc.want)
+				}
 				s.Add(pair[1])
 				wantSize := 2
 				if tc.want {
