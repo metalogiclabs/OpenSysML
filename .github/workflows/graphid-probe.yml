@@ -5,6 +5,77 @@ on:
 permissions:
   contents: read
 jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
+          ./elan-init -y --default-toolchain leanprover/lean4:v4.27.0
+          cat > Replay.lean <<'LEAN'
+          import Std
+          
+          namespace Replay
+          
+          abbrev Seq := Nat → Int
+          
+          def diff (f : Seq) : Seq := fun i => f (i+1) - f i
+          
+          def vanishes : Nat → Seq → Prop
+            | 0, f => ∀ i, f i = 0
+            | k+1, f => vanishes k (diff f)
+          
+          def same (n : Nat) (f g : Seq) := ∀ i, i < n → f i = g i
+          
+          theorem recover (k n : Nat) (f g : Seq)
+              (hf : vanishes k f) (hg : vanishes k g)
+              (hs : same (min k n) f g) : same n f g := by
+            induction k generalizing n f g with
+            | zero =>
+              change ∀ i, f i = 0 at hf
+              change ∀ i, g i = 0 at hg
+              intro i _
+              exact (hf i).trans (hg i).symm
+            | succ k ih =>
+              have hd : same (n-1) (diff f) (diff g) := by
+                apply ih (n-1) (diff f) (diff g) hf hg
+                intro i hi
+                unfold diff
+                rw [hs (i+1) (by omega), hs i (by omega)]
+              intro i hi
+              induction i with
+              | zero => exact hs 0 (by omega)
+              | succ i prev =>
+                have step := hd i (by omega)
+                unfold diff at step
+                have h := prev (by omega)
+                omega
+          
+          def total (f : Seq) : Nat → Int
+            | 0 => 0
+            | i+1 => total f i + f i
+          
+          theorem key_iff (k n : Nat) (f g : Seq)
+              (hf : vanishes k f) (hg : vanishes k g) :
+              same (min k n) f g ↔ same (n+1) (total f) (total g) := by
+            constructor
+            · intro hs i hi
+              have h := recover k n f g hf hg hs
+              induction i with
+              | zero => rfl
+              | succ i prev =>
+                rw [total, total, prev (by omega), h i (by omega)]
+            · intro hs i hi
+              have a := hs i (by omega)
+              have b := hs (i+1) (by omega)
+              simp only [total] at b
+              omega
+          
+          #print axioms key_iff
+          end Replay
+          LEAN
+          ~/.elan/bin/lean --version
+          ~/.elan/bin/lean Replay.lean
   replay:
     runs-on: ubuntu-latest
     timeout-minutes: 20
