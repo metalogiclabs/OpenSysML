@@ -46,3 +46,39 @@ func TestQuantitySetMembershipAcrossUnits(t *testing.T) {
 		})
 	}
 }
+
+func TestQuantitySetExactBucketsAndMixed(t *testing.T) {
+	ctx, scope := quantityContext(t)
+	exact, err := evalIn(t, ctx, scope, "0.7 [cm]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := *exact.Quantity()
+	q.Num = realConst(0.7).Const
+	approx := NewQuantityValue(&q)
+	for _, pair := range [][2]Value{{exact, approx}, {approx, exact}} {
+		if !ctx.valueEqual(pair[0], pair[1]) {
+			t.Fatal("same-unit exact and Real quantities should compare equal")
+		}
+		s := NewSetIn(ctx)
+		s.Add(pair[0])
+		if !s.Contains(pair[1]) {
+			t.Error("mixed numeric quantity is missing from set")
+		}
+		s.Add(pair[1])
+		if s.Size() != 1 {
+			t.Errorf("mixed numeric set size = %d, want 1", s.Size())
+		}
+	}
+
+	const count = 2000
+	set := NewSetIn(ctx)
+	for i := 0; i < count; i++ {
+		q := *exact.Quantity()
+		q.Num = integerValue(int64(i)).Const
+		set.Add(NewQuantityValue(&q))
+	}
+	if set.Size() != count || len(set.elements) != count {
+		t.Errorf("exact quantity set: %d members, %d buckets, want %d of each", set.Size(), len(set.elements), count)
+	}
+}
