@@ -737,26 +737,65 @@ func NewSetIn(ctx *Context) *Set {
 
 // Add inserts a value into the set (deduplicates by exact value equality).
 func (s *Set) Add(val Value) {
-	key := s.ctx.valueKey(val)
-	bucket := s.elements[key]
-	for _, elem := range bucket {
-		if s.ctx.valueEqual(elem, val) {
-			return
-		}
+	key, quantity := s.ctx.setMemberKey(val)
+	if s.containsKey(val, key, quantity) {
+		return
 	}
-	s.elements[key] = append(bucket, val)
+	s.elements[key] = append(s.elements[key], val)
 	s.order = append(s.order, val)
 	s.sorted = nil
 }
 
 // Contains checks if the value is in the set.
 func (s *Set) Contains(val Value) bool {
-	for _, elem := range s.elements[s.ctx.valueKey(val)] {
+	key, quantity := s.ctx.setMemberKey(val)
+	return s.containsKey(val, key, quantity)
+}
+
+// containsKey checks the indexed bucket, then comparisons involving an inexact quantity.
+func (s *Set) containsKey(val Value, key valueKey, quantity bool) bool {
+	for _, elem := range s.elements[key] {
 		if s.ctx.valueEqual(elem, val) {
 			return true
 		}
 	}
+	if !quantity {
+		return false
+	}
+	if key.bigVal != "" {
+		key.bigVal = ""
+		for _, elem := range s.elements[key] {
+			if s.ctx.valueEqual(elem, val) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, elem := range s.order {
+		if elem.Kind == ValQuantity && s.ctx.valueEqual(elem, val) {
+			return true
+		}
+	}
 	return false
+}
+
+// setMemberKey keeps exact quantities indexed by exact normalized magnitude.
+// Inexact quantities must also be compared to exact quantities of their dimension.
+func (ctx *Context) setMemberKey(val Value) (valueKey, bool) {
+	if val.Kind != ValQuantity || val.Quantity() == nil {
+		return ctx.valueKey(val), false
+	}
+	if _, cyclic := ctx.cyclicMember(val.Quantity()); cyclic {
+		return ctx.valueKey(val), false
+	}
+	q := ctx.canonicalQuantity(*val.Quantity())
+	key := valueKey{kind: ValQuantity, strVal: q.Unit.Term.DimensionKey()}
+	if q.Num.IsExact() {
+		if scale, ok := q.Unit.Term.Scale.Exact(); ok {
+			key.bigVal = scale.Mul(scale, q.Num.Rat()).RatString()
+		}
+	}
+	return key, true
 }
 
 // Size returns the number of unique elements.
@@ -818,12 +857,7 @@ func (ctx *Context) contains(s *Set, val Value) bool {
 		}
 		return false
 	}
-	for _, elem := range s.elements[ctx.valueKey(val)] {
-		if ctx.valueEqual(elem, val) {
-			return true
-		}
-	}
-	return false
+	return s.Contains(val)
 }
 
 // setOf builds a set value holding the distinct elements, judged with no context.
