@@ -1,4 +1,4 @@
-name: PR 3113 independent structure comparison and solver gates
+name: PR 3113 upstream corpus control and solver replay
 on:
   push:
     branches: [verify/3113-structure-control]
@@ -8,40 +8,35 @@ env:
   GOTOOLCHAIN: local
   OPENSYSML_REQUIRE_SMT: 1
 jobs:
-  structure:
+  corpus-control:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02
+          ref: 3726b9e4a788348b5388e556db0383a158974548
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
-      - run: test "$(git rev-parse HEAD)" = 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02 && git cat-file -e 3726b9e4a788348b5388e556db0383a158974548^{commit}
-      - name: Compare the native exporter reports on the committed corpus
+      - run: test "$(git rev-parse HEAD)" = 3726b9e4a788348b5388e556db0383a158974548 && git cat-file -e 3726b9e4a788348b5388e556db0383a158974548^{commit}
+      - uses: ./.github/actions/corpora
+      - name: Confirm the exact upstream failure on the full sweep
         shell: bash
         run: |
           set -euo pipefail
-          f=internal/translate/export/testdata/structure_differential_expected.txt
-          for rev in 3726b9e4a788348b5388e556db0383a158974548 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02; do
-            git checkout --detach "$rev"
-            test "$(git rev-parse HEAD)" = "$rev"
-            git diff --exit-code
-            go test -count=1 -v ./internal/translate/export -run '^TestSymbolStructureMatchesGraphStructure$' -update-structure-differential | tee "$RUNNER_TEMP/$rev.log"
-            grep '^--- PASS: TestSymbolStructureMatchesGraphStructure' "$RUNNER_TEMP/$rev.log"
-            git diff -- "$f" > "$RUNNER_TEMP/$rev.diff"
-            grep '^+root examples: models 84, skipped 0, matched 68345, unmatched 22' "$RUNNER_TEMP/$rev.diff"
-            cp "$f" "$RUNNER_TEMP/$rev.report"
-            git restore "$f"
-            git diff --exit-code
-          done
-          sha256sum "$RUNNER_TEMP"/*.report "$RUNNER_TEMP"/*.diff
-          cmp "$RUNNER_TEMP/3726b9e4a788348b5388e556db0383a158974548.report" "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.report"
-          cmp "$RUNNER_TEMP/3726b9e4a788348b5388e556db0383a158974548.diff" "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.diff"
-          cat "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.diff"
+          if go test -count=1 -v -timeout 30m ./tests/corpus -run 'TestExamplesSweep' | tee "$RUNNER_TEMP/gate.log"; then
+            echo 'Upstream changed unexpectedly'
+            exit 1
+          fi
+          grep -F 'Multiplicity::type answered-not-exported: 3471 disagreements over the whole sweep, 3470 recorded' "$RUNNER_TEMP/gate.log"
+          grep -F 'LiteralString::isModelLevelEvaluable answered-not-exported: 1556 disagreements over the whole sweep, 1555 recorded' "$RUNNER_TEMP/gate.log"
+          test "$(grep -c 'answered-not-exported: .* disagreements over the whole sweep' "$RUNNER_TEMP/gate.log")" = 2
+          test "$(grep -c '^--- FAIL:' "$RUNNER_TEMP/gate.log")" = 1
+          grep '^--- FAIL: TestExamplesSweepCorpora' "$RUNNER_TEMP/gate.log"
+          grep '824 files: 780 stable' "$RUNNER_TEMP/gate.log"
+          ! grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/gate.log"
   solvers:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -55,6 +50,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test "$(git rev-parse HEAD)" = 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02 && git cat-file -e 3726b9e4a788348b5388e556db0383a158974548^{commit}
+      - run: ./scripts/download-training-examples.sh
       - name: Install Z3
         timeout-minutes: 10
         uses: ./.github/actions/apt-install
