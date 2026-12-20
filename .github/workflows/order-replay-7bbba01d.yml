@@ -1,0 +1,81 @@
+name: order-replay-7bbba01d
+on:
+  push:
+    branches: [verify/order-replay-7bbba01d]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Reconstruct the merge independently
+        run: |
+          set -euo pipefail
+          git checkout --detach 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02
+          test "$(git rev-parse HEAD^1)" = cd8cc0b9a7fce97078bc1fbf6496bc4075768fcd
+          test "$(git rev-parse HEAD^2)" = 3726b9e4a788348b5388e556db0383a158974548
+          git diff --check HEAD^2 HEAD
+          rebuilt=$(git merge-tree --write-tree HEAD^1 HEAD^2)
+          echo "$rebuilt"
+          test "$rebuilt" = e7baf6af078bf078d6d03088fb5650c89a77673d
+          test "$(git rev-parse HEAD^{tree})" = "$rebuilt"
+      - name: Exercise all six permutations with exact rational oracle
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/oracle.go" <<'EOF'
+          package runtime
+          import ("fmt";"math/big";"testing")
+          func TestPR3113Independent(t *testing.T) {
+           orders:=[][3]int{{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}}
+           total,wrong,contains,miss,unstable,controls,badControl:=0,0,0,0,0,0,0
+           for d:=int64(2);d<=64;d++ {
+            for _,n:=range []int64{-1,1} {
+             f:=float64(n)/float64(d)
+             exact:=big.NewRat(n,d)
+             bin:=new(big.Rat).SetFloat64(f)
+             dec,_:=new(big.Rat).SetString(fmt.Sprintf("%.16f",f))
+             if !bin.Num().IsInt64()||!bin.Denom().IsInt64(){t.Fatal("out of range")}
+             values:=[]Value{rationalConst(t,n,d),realConst(f),rationalConst(t,dec.Num().Int64(),dec.Denom().Int64()),rationalConst(t,bin.Num().Int64(),bin.Denom().Int64())}
+             oracle:=[]*big.Rat{exact,bin,dec,bin}
+             counts:=map[int]bool{}
+             for _,order:=range orders{
+              set:=NewSet();want:=map[string]bool{}
+              for _,i:=range order {
+               set.Add(values[i]);want[oracle[i].RatString()]=true
+               for j,q:=range values { contains++;if set.Contains(q)!=want[oracle[j].RatString()] {miss++} }
+              }
+              total++; counts[int(set.Size())]=true
+              if int(set.Size())!=len(want){wrong++}
+              if d&(d-1)==0{controls++;if int(set.Size())!=len(want){badControl++}}
+             }
+             if len(counts)>1 {unstable++}
+            }
+           }
+           t.Logf("OBS total=%d wrong=%d unstable=%d queries=%d missed=%d controls=%d badControl=%d",total,wrong,unstable,contains,miss,controls,badControl)
+           if badControl!=0{t.Fatal("control failed")}
+           if wrong!=0||miss!=0||unstable!=0 {t.Error("exact value mismatch")}
+          }
+          EOF
+          for ref in 3726b9e4a788348b5388e556db0383a158974548 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02; do
+            git checkout --detach "$ref"
+            cp "$RUNNER_TEMP/oracle.go" internal/exec/runtime/pr3113_independent_test.go
+            rc=0
+            go test ./internal/exec/runtime -run '^TestPR3113Independent$' -count=1 -v > "$RUNNER_TEMP/$ref.log" 2>&1 || rc=$?
+            tail -30 "$RUNNER_TEMP/$ref.log"
+            grep 'OBS total=756 .*controls=72 badControl=0' "$RUNNER_TEMP/$ref.log"
+            if [ "$ref" = "3726b9e4a788348b5388e556db0383a158974548" ]; then
+              test "$rc" = 1
+              grep 'exact value mismatch' "$RUNNER_TEMP/$ref.log"
+            else
+              test "$rc" = 0
+            fi
+          done
