@@ -1,0 +1,140 @@
+name: PR 3113 independent structure comparison and solver gates
+on:
+  push:
+    branches: [verify/3113-structure-control]
+permissions:
+  contents: read
+env:
+  GOTOOLCHAIN: local
+  OPENSYSML_REQUIRE_SMT: 1
+jobs:
+  structure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+      - run: test "$(git rev-parse HEAD)" = 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02 && git cat-file -e 3726b9e4a788348b5388e556db0383a158974548^{commit}
+      - name: Compare the native exporter reports on the committed corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=internal/translate/export/testdata/structure_differential_expected.txt
+          for rev in 3726b9e4a788348b5388e556db0383a158974548 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02; do
+            git checkout --detach "$rev"
+            test "$(git rev-parse HEAD)" = "$rev"
+            git diff --exit-code
+            go test -count=1 -v ./internal/translate/export -run '^TestSymbolStructureMatchesGraphStructure$' -update-structure-differential | tee "$RUNNER_TEMP/$rev.log"
+            grep '^--- PASS: TestSymbolStructureMatchesGraphStructure' "$RUNNER_TEMP/$rev.log"
+            git diff -- "$f" > "$RUNNER_TEMP/$rev.diff"
+            grep '^+root examples: models 84, skipped 0, matched 68345, unmatched 22' "$RUNNER_TEMP/$rev.diff"
+            cp "$f" "$RUNNER_TEMP/$rev.report"
+            git restore "$f"
+            git diff --exit-code
+          done
+          sha256sum "$RUNNER_TEMP"/*.report "$RUNNER_TEMP"/*.diff
+          cmp "$RUNNER_TEMP/3726b9e4a788348b5388e556db0383a158974548.report" "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.report"
+          cmp "$RUNNER_TEMP/3726b9e4a788348b5388e556db0383a158974548.diff" "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.diff"
+          cat "$RUNNER_TEMP/7bbba01d1adf91400a0e77a92cdbe3a06d44ce02.diff"
+  solvers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+      - run: test "$(git rev-parse HEAD)" = 7bbba01d1adf91400a0e77a92cdbe3a06d44ce02 && git cat-file -e 3726b9e4a788348b5388e556db0383a158974548^{commit}
+      - name: Install Z3
+        timeout-minutes: 10
+        uses: ./.github/actions/apt-install
+        with:
+          packages: z3
+          verify: z3 --version
+
+      # The second verified backend, for the portability gate below: cvc5 has no
+      # apt package, so the official static release is what CI runs, pinned by
+      # digest so a substituted asset is not run.
+      - name: Install cvc5
+        timeout-minutes: 20
+        uses: ./.github/actions/cvc5
+
+      - name: Run solver gate (Z3)
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl -run 'TestSolver|TestDiscovery|TestSolved|TestDivisor|TestCheck|TestSolve|TestConfigure|TestSynthesis|TestPinned|TestFixed|TestOptimize|TestOptimum' | tee solver-gate.log
+          if grep -qE '^\s*--- SKIP' solver-gate.log; then
+            echo "error: a solver-dependent test skipped" >&2
+            exit 1
+          fi
+
+      # The differential gate compares the solver against the normative
+      # evaluator; its summary counts make coverage drift reviewable in the log.
+      - name: Run solver differential gate
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/exec/solve -run TestDifferential | tee differential-gate.log
+          grep -E 'differential gate .*: .* elements:' differential-gate.log
+          if grep -qE '^\s*--- SKIP' differential-gate.log; then
+            echo "error: a differential gate skipped" >&2
+            exit 1
+          fi
+
+      # Portability: the same subset run against both verified backends, so a
+      # feature one of them refuses is reported rather than discovered by a user.
+      # OPENSYSML_REQUIRE_SMT makes an absent solver a failure, not a skip.
+      - name: Run solver portability gate
+        run: |
+          set -o pipefail
+          for solver in z3 cvc5; do
+            OPENSYSML_SMT="$solver" go test -count=1 -v ./internal/exec/solve \
+              -run 'TestPortability' | tee "portability-$solver.log"
+            grep -E "portability of $solver" "portability-$solver.log"
+            if grep -qE '^\s*--- SKIP' "portability-$solver.log"; then
+              echo "error: the portability gate skipped for $solver" >&2
+              exit 1
+            fi
+          done
+
+      # The solver gate again against the second backend, not only the
+      # portability subset: what z3 answers, cvc5 must answer too.
+      - name: Run solver gate (cvc5)
+        run: |
+          set -o pipefail
+          OPENSYSML_SMT=cvc5 go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl \
+            -run 'TestSolver|TestDiscovery|TestSolved|TestDivisor|TestCheck|TestSolve|TestConfigure|TestSynthesis|TestPinned|TestFixed|TestExplain|TestCore' \
+            | tee cvc5-gate.log
+          if grep -qE '^\s*--- SKIP' cvc5-gate.log; then
+            echo "error: a solver-dependent test skipped under cvc5" >&2
+            exit 1
+          fi
+
+      # The other half of the contract: with no solver to be found, every
+      # solver-dependent test must skip with a reason and the absent-solver paths
+      # must still report one. OPENSYSML_SMT names an executable that does not
+      # exist, which is discovery's absent case, and the requirement flag is
+      # dropped so a skip is the expected outcome here.
+      - name: Run solver-absent gate
+        run: |
+          set -o pipefail
+          env -u OPENSYSML_REQUIRE_SMT OPENSYSML_SMT=/nonexistent/no-such-solver \
+            go test -count=1 -v -timeout 30m ./internal/exec/solve ./internal/frontend/repl | tee no-solver-gate.log
+          for name in TestCheckReportsAnAbsentSolver TestExplainReportsAnAbsentSolver \
+            TestSolveReportsAnAbsentSolver TestConfigureReportsAnAbsentSolver \
+            TestOptimizeReportsAnAbsentSolver; do
+            grep -qE "^\s*--- PASS: $name" no-solver-gate.log || {
+              echo "error: $name did not run without a solver" >&2
+              exit 1
+            }
+          done
+
