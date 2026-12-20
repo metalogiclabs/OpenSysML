@@ -1,0 +1,422 @@
+name: Replay full integrity job with independently reproduced upstream references
+on:
+  push:
+    branches: [verify/3113-integrity-control]
+permissions:
+  contents: read
+env:
+  # The OMG training corpus is not vendored. Requiring it here turns "corpus
+  # absent" into a test failure instead of a skip, so the gate cannot pass green
+  # without actually running (see tests/corpus/training_examples_test.go).
+  OPENSYSML_REQUIRE_TRAINING_CORPUS: "1"
+  # Same for the three pinned OMG pilot corpora, which are downloaded below and
+  # gated by tests/corpus/pilot_corpora_test.go.
+  OPENSYSML_REQUIRE_PILOT_CORPORA: "1"
+  OPENSYSML_REQUIRE_SPEC_EXAMPLES: "1"
+  # Same for the pinned OMG PSSM test suite, gated by tools/referee/pssm and tools/cmd/pssm-referee.
+  OPENSYSML_REQUIRE_PSSM_SUITE: "1"
+  # Same for the pinned OMG SysML v1 to v2 transformation model, gated by tools/census/transformation.
+  OPENSYSML_REQUIRE_SYSML_V1TOV2: "1"
+  # Same for the pinned fUML reference-implementation suite, gated by tools/referee/fuml.
+  OPENSYSML_REQUIRE_FUML_SUITE: "1"
+  # Same for the pilot's XMI of the standard library, downloaded below and
+  # compared against by tests/identity (TestPilotLibraryXMI).
+  OPENSYSML_REQUIRE_PILOT_LIBRARY_XMI: "1"
+  # Same for the normative SysML.json, downloaded below and measured against
+  # by tests/export (TestAPIJSONNormativeSchema).
+  OPENSYSML_REQUIRE_OMG_JSON_SCHEMA: "1"
+  # z3 is installed below, so "no solver, therefore skip" would exercise nothing:
+  # this turns an absent solver into a failure (see internal/exec/solve).
+  OPENSYSML_REQUIRE_SMT: "1"
+  # The WebAssembly gate runs the wasm binaries under Node 24, set up by its jobs;
+  # without a runtime it would skip instead of proving they run (see tests/wasm).
+  OPENSYSML_REQUIRE_WASM: "1"
+  # Same for the Modelica Reference-FMUs, downloaded below and gated by
+  # tests/fmi and the Python runner's real test: absent means failure, not skip.
+  OPENSYSML_REQUIRE_REFERENCE_FMUS: "1"
+
+jobs:
+  static-and-integrity:
+    name: Go static and integrity checks
+    # The quick tier runs the cheap checks (gofmt, vet, the prod build, the lint, whose two tools come from the Go
+    # proxy, the library snapshot, grpc imports, proto lint and breaking); corpus and solver gates wait for queue and full.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    # The job takes 28 minutes on a hosted runner; a slow one must not cancel it.
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6e607ec2d81b9525bb327a9d14951c42dcc29afb
+        timeout-minutes: 3
+        continue-on-error: true
+
+      # A stalled fetch hangs rather than fails, so the action's own retries never see it.
+      - name: Check out repository again
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6e607ec2d81b9525bb327a9d14951c42dcc29afb
+        timeout-minutes: 3
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules
+        run: go mod download
+
+      # A module cache restored from actions/cache is otherwise trusted as it stands; this rehashes it against go.sum.
+      - name: Verify the Go modules against go.sum
+        run: |
+          go mod verify
+          go mod download -C tools
+          go mod verify -C tools
+
+      # The installer's offline path, taken when no Ubuntu mirror answers, runs only here.
+      - name: Test the apt installer
+        run: scripts/ci-apt-install-test.sh
+
+      # The installer's retry of a truncated answer from PyPI runs only here.
+      - name: Test the pip installer
+        run: scripts/ci-pip-install-test.sh
+
+      # The audit's retry of a read timeout, and its refusal to retry a finding, run only here.
+      - name: Test the pip-audit wrapper
+        run: scripts/pip-audit-retry-test.sh
+
+      # The SBOM's fallback to a mirror of Maven Central, and its refusal to retry a build error, run only here.
+      - name: Test the Maven SBOM wrapper
+        run: scripts/maven-sbom-test.sh
+
+      # wasm-cache.yml prunes the build cache it saves on develop pushes only, so its pruning is checked here.
+      - name: Test the build cache pruning
+        run: scripts/ci-go-build-cache-test.sh
+
+      - name: Install Z3
+        if: 'full' != 'quick'
+        timeout-minutes: 10
+        uses: ./.github/actions/apt-install
+        with:
+          packages: z3
+          verify: z3 --version
+
+      - name: Install cvc5
+        if: 'full' != 'quick'
+        timeout-minutes: 20
+        uses: ./.github/actions/cvc5
+
+      # Every corpus below comes through this downloader, so it is checked first.
+      - name: Test the pilot downloader
+        run: scripts/pilot-pin-test.sh
+
+      # The weekly drift check's exit codes and the issue it files are what
+      # upstream-drift.yml acts on.
+      - name: Test the upstream drift check
+        run: |
+          scripts/check-upstream-drift-test.sh
+          scripts/upstream-drift-issue-test.sh
+
+      # install.sh and install.ps1 against a release served from localhost.
+      - name: Test the install scripts
+        run: scripts/install-test.sh
+
+      # The npm runner: the packed @openmbee/sysml-mcp beside this platform's
+      # package, installed from the tarballs, answers initialize and tools/list.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Test the npm runner
+        run: |
+          make build-mcp
+          scripts/npm-mcp-test.sh
+
+      - name: Audit the npm runner's and Asciidoctor's dependencies
+        run: make audit-npm NPM_LOCK_DIRS="packaging/npm/sysml-mcp scripts/asciidoc"
+
+      - name: Provision the pinned corpora
+        if: 'full' != 'quick'
+        uses: ./.github/actions/corpora
+
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt'd:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run Go vet
+        run: |
+          go vet ./...
+          go vet -C tools ./...
+
+      - name: Check Go dependencies for known vulnerabilities
+        run: make vulncheck
+
+      - name: Vet and test the RE sysml build (-tags sysml_re)
+        run: |
+          go vet -tags sysml_re ./cmd/sysml/... ./internal/frontend/repl/...
+          go test -count=1 -tags sysml_re ./cmd/sysml -run TestREBuild
+
+      - name: Run static analysis (staticcheck + gosec)
+        run: make lint
+
+      - name: Check grpc-go stays out of production code
+        run: ./scripts/check-grpc-imports.sh
+
+      # The release binary: `go run buf@version` resolves buf's module graph against sum.golang.org on every run.
+      - name: Install buf
+        run: scripts/ci-install-buf.sh
+
+      - name: Lint the protobuf schema
+        run: make proto-lint BUF=buf
+
+      # Wire compatibility against the merge base with the base branch (never a merge group's base_sha, the entry
+      # ahead), not its tip, or a field added there since reads as deleted; a dispatch compares with its first parent.
+      - name: Check the protobuf schema for breaking changes
+        env:
+          BASE_REF: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref || github.base_ref }}
+          HEAD_SHA: 6e607ec2d81b9525bb327a9d14951c42dcc29afb
+        run: |
+          BASE_REF=${BASE_REF#refs/heads/}
+          if [ -z "$BASE_REF" ]; then
+            git fetch --no-tags --quiet --depth=2 origin "$HEAD_SHA"
+            echo "comparing against the first parent, $(git rev-parse --short HEAD^1)"
+            make proto-breaking BUF=buf BUF_BREAKING_REF=HEAD^1
+            exit 0
+          fi
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --no-tags --filter=tree:0 --unshallow origin "$BASE_REF" "$HEAD_SHA"
+          else
+            git fetch --no-tags --filter=tree:0 origin "$BASE_REF" "$HEAD_SHA"
+          fi
+          baseline=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA")
+          echo "comparing against $(git rev-parse --short "$baseline")"
+          make proto-breaking BUF=buf BUF_BREAKING_REF="$baseline"
+
+      # Race shards skip tests gated here; keep Makefile RACE_SHARD_SKIP and RACE_SHARD_TOOLS_SKIP in sync.
+      # Re-run the corpus gate on its own so its verdict is legible in the log
+      # and a skip is impossible to miss. TestCorpusGates is the shared
+      # cache-independence case over all four OMG roots, which skips with them.
+      - name: Run training corpus gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/corpus -run 'TestTrainingExamples|TestCorpusGates' | tee corpus-gate.log
+          grep -E 'training files clean' corpus-gate.log
+          if grep -qE '^\s*--- SKIP' corpus-gate.log; then
+            echo "error: the corpus gate skipped" >&2
+            exit 1
+          fi
+
+      # The pilot corpora gate on its own, for the same reason: its per-root
+      # verdict lines are the reviewable output, and a skip must not pass.
+      # It gates our own diagnostics only; the comparison against the reference
+      # implementation (tools/referee/diff) needs Java validators and is not run here.
+      - name: Run pilot corpora gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/corpus -run 'TestPilotCorpora' | tee pilot-corpora-gate.log
+          grep -E 'pilot corpus files clean' pilot-corpora-gate.log
+          if grep -qE '^\s*--- SKIP' pilot-corpora-gate.log; then
+            echo "error: the pilot corpora gate skipped" >&2
+            exit 1
+          fi
+
+      # The specification-examples gate on its own, for the same reason.
+      - name: Run spec examples gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/corpus -run 'TestSpecExamples' | tee spec-examples-gate.log
+          grep -E 'specification examples clean' spec-examples-gate.log
+          if grep -qE '^\s*--- SKIP' spec-examples-gate.log; then
+            echo "error: the spec examples gate skipped" >&2
+            exit 1
+          fi
+
+      # The normative-identity gate alone, for the same reason: its one verdict
+      # line names the counts, and a skip cannot hide behind a green suite.
+      - name: Run pilot library identity gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/identity -run 'TestPilotLibraryXMI' | tee pilot-library-xmi-gate.log
+          grep -E 'pilot library XMI: [0-9]+ derived' pilot-library-xmi-gate.log
+          if grep -qE '^\s*--- SKIP' pilot-library-xmi-gate.log; then
+            echo "error: the pilot library identity gate skipped" >&2
+            exit 1
+          fi
+
+      # The PSSM suite gates on their own, so a skip cannot hide behind a green suite.
+      - name: Run PSSM suite gates
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -C tools -count=1 -v ./referee/pssm -run 'TestSuiteRead|TestSuiteClassification|TestEmitSuite' | tee pssm-gate.log
+          if grep -qE '^\s*--- SKIP' pssm-gate.log; then
+            echo "error: the PSSM suite gate skipped" >&2
+            exit 1
+          fi
+
+      # Bucket counts only, never pass/fail; see docs/project/pssm-referee.md.
+      - name: PSSM referee reproduces its baseline counts
+        if: 'full' != 'quick'
+        run: go run -C tools ./cmd/pssm-referee -check
+
+      # The transformation census's baseline lists the mapping classes the
+      # pinned model declares; here the model is provisioned, so the baseline
+      # is compared against a fresh extraction.
+      - name: Transformation census lists what the pinned model contains
+        if: 'full' != 'quick'
+        run: go run -C tools ./cmd/transformation-census -check -require-xmi
+
+      # The graphical-notation census's baseline is compared against a fresh
+      # extraction from the specification text the spec-examples step rendered.
+      - name: Graphical notation census matches the pinned specification
+        if: 'full' != 'quick'
+        run: go run -C tools ./cmd/notation-census -check -require-text
+
+      # The migration of the PSSM suite to v2 notation on its own, so its report
+      # totals are legible in the log and a skip must not pass; see
+      # docs/project/pssm-migration.md.
+      - name: Run PSSM migration gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/corpus -run 'TestPSSMSuiteMigration' | tee pssm-migration-gate.log
+          grep -E 'PSSM_TestSuite.xmi: migrated [0-9]+ element' pssm-migration-gate.log
+          if grep -qE '^\s*--- SKIP' pssm-migration-gate.log; then
+            echo "error: the PSSM migration gate skipped" >&2
+            exit 1
+          fi
+
+      # The fUML reader and classifier over the pinned models on their own, likewise.
+      - name: Run fUML suite gates
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -C tools -count=1 -v ./referee/fuml -run 'TestSuite' | tee fuml-gate.log
+          if grep -qE '^\s*--- SKIP' fuml-gate.log; then
+            echo "error: the fUML suite gate skipped" >&2
+            exit 1
+          fi
+
+      # Bucket counts only, never pass/fail; see docs/project/fuml-referee.md.
+      - name: fUML referee reproduces its baseline counts
+        if: 'full' != 'quick'
+        run: go run -C tools ./cmd/fuml-referee -check
+
+      # The RDF and api-json round-trip ratchets over every example on their own, so their per-verdict counts are
+      # legible and a skip must not pass; they are an examples/ sweep, so the queue tier takes the construct-cover subset here too.
+      - name: Run corpus round-trip gates
+        if: 'full' != 'quick'
+        env:
+          OPENSYSML_CORPUS_SUBSET: ${{ 'full' == 'queue' && 'construct-cover' || '' }}
+        run: |
+          set -o pipefail
+          go test -count=1 -v -timeout 30m ./tests/corpus -run 'TestExamplesSweep' | tee corpus-roundtrip-gate.log
+          grep -E ': corpus round trip: [0-9]+ files:' corpus-roundtrip-gate.log
+          grep -E 'api-json corpus round trip: [0-9]+ files:' corpus-roundtrip-gate.log
+          if grep -qE '^\s*--- SKIP' corpus-roundtrip-gate.log; then
+            echo "error: the corpus round-trip gates skipped" >&2
+            exit 1
+          fi
+
+      # The two element-form differentials walk every corpus against the pilot's export; they run
+      # here race-free (the race rest shard skips them, see RACE_SHARD_SKIP) so the shard keeps to its hour.
+      - name: Run element-form differential gates
+        if: 'full' == 'full'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/translate/export -run 'TestSymbolStructureMatchesGraphStructure$' | tee structure-differential-gate.log
+          if grep -qE '^\s*--- SKIP' structure-differential-gate.log; then
+            echo "error: an element-form differential gate skipped" >&2
+            exit 1
+          fi
+
+      # Re-run the solver gate on its own, as the corpus gate is, so a skip
+      # cannot hide behind a green suite.
+      - name: Run solver gate (Z3)
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl -run 'TestSolver|TestDiscovery|TestSolved|TestDivisor|TestCheck|TestSolve|TestConfigure|TestSynthesis|TestPinned|TestFixed|TestOptimize|TestOptimum' | tee solver-gate.log
+          if grep -qE '^\s*--- SKIP' solver-gate.log; then
+            echo "error: a solver-dependent test skipped" >&2
+            exit 1
+          fi
+
+      # The differential gate compares the solver against the normative
+      # evaluator; its summary counts make coverage drift reviewable in the log.
+      - name: Run solver differential gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/exec/solve -run TestDifferential | tee differential-gate.log
+          grep -E 'differential gate .*: .* elements:' differential-gate.log
+          if grep -qE '^\s*--- SKIP' differential-gate.log; then
+            echo "error: a differential gate skipped" >&2
+            exit 1
+          fi
+
+      # Portability: the same subset run against both verified backends, so a
+      # feature one of them refuses is reported rather than discovered by a user.
+      # OPENSYSML_REQUIRE_SMT makes an absent solver a failure, not a skip.
+      - name: Run solver portability gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          for solver in z3 cvc5; do
+            OPENSYSML_SMT="$solver" go test -count=1 -v ./internal/exec/solve \
+              -run 'TestPortability' | tee "portability-$solver.log"
+            grep -E "portability of $solver" "portability-$solver.log"
+            if grep -qE '^\s*--- SKIP' "portability-$solver.log"; then
+              echo "error: the portability gate skipped for $solver" >&2
+              exit 1
+            fi
+          done
+
+      # The solver gate again against the second backend, not only the
+      # portability subset: what z3 answers, cvc5 must answer too.
+      - name: Run solver gate (cvc5)
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          OPENSYSML_SMT=cvc5 go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl \
+            -run 'TestSolver|TestDiscovery|TestSolved|TestDivisor|TestCheck|TestSolve|TestConfigure|TestSynthesis|TestPinned|TestFixed|TestExplain|TestCore' \
+            | tee cvc5-gate.log
+          if grep -qE '^\s*--- SKIP' cvc5-gate.log; then
+            echo "error: a solver-dependent test skipped under cvc5" >&2
+            exit 1
+          fi
+
+      # The other half of the contract: with no solver to be found, every
+      # solver-dependent test must skip with a reason and the absent-solver paths
+      # must still report one. OPENSYSML_SMT names an executable that does not
+      # exist, which is discovery's absent case, and the requirement flag is
+      # dropped so a skip is the expected outcome here.
+      - name: Run solver-absent gate
+        if: 'full' != 'quick'
+        run: |
+          set -o pipefail
+          env -u OPENSYSML_REQUIRE_SMT OPENSYSML_SMT=/nonexistent/no-such-solver \
+            go test -count=1 -v -timeout 30m ./internal/exec/solve ./internal/frontend/repl | tee no-solver-gate.log
+          for name in TestCheckReportsAnAbsentSolver TestExplainReportsAnAbsentSolver \
+            TestSolveReportsAnAbsentSolver TestConfigureReportsAnAbsentSolver \
+            TestOptimizeReportsAnAbsentSolver; do
+            grep -qE "^\s*--- PASS: $name" no-solver-gate.log || {
+              echo "error: $name did not run without a solver" >&2
+              exit 1
+            }
+          done
+
