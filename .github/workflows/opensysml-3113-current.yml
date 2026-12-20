@@ -1,0 +1,35 @@
+name: opensysml-3113-current
+on:
+  push:
+    branches: [verify/opensysml-3113-current]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify proposed integration
+        run: |
+          set -eu
+          git fetch https://github.com/Open-MBEE/OpenSysML.git 3726b9e4a788348b5388e556db0383a158974548
+          git checkout --detach cd8cc0b9a7fce97078bc1fbf6496bc4075768fcd
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff 3726b9e4a788348b5388e556db0383a158974548
+          git rev-parse HEAD^{tree}
+          git diff --check 3726b9e4a788348b5388e556db0383a158974548 HEAD
+          git diff --exit-code 3726b9e4a788348b5388e556db0383a158974548 HEAD -- tests/wasm/browser_repl_test.go
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Run browser size check first
+        run: go test -count=1 -v ./tests/wasm -run '^TestBrowserREPLWalkthroughs$/^fits_the_browser_REPL_size_budget$'
+      - name: Run WebAssembly gate
+        run: make wasm-check
