@@ -99,7 +99,6 @@ jobs:
         run: scripts/ci-go-build-cache-test.sh
 
       - name: Install Z3
-        if: 'full' != 'quick'
         timeout-minutes: 10
         uses: ./.github/actions/apt-install
         with:
@@ -107,7 +106,6 @@ jobs:
           verify: z3 --version
 
       - name: Install cvc5
-        if: 'full' != 'quick'
         timeout-minutes: 20
         uses: ./.github/actions/cvc5
 
@@ -141,7 +139,6 @@ jobs:
         run: make audit-npm NPM_LOCK_DIRS="packaging/npm/sysml-mcp scripts/asciidoc"
 
       - name: Provision the pinned corpora
-        if: 'full' != 'quick'
         uses: ./.github/actions/corpora
 
       - name: Check Go formatting
@@ -207,7 +204,6 @@ jobs:
       # and a skip is impossible to miss. TestCorpusGates is the shared
       # cache-independence case over all four OMG roots, which skips with them.
       - name: Run training corpus gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./tests/corpus -run 'TestTrainingExamples|TestCorpusGates' | tee corpus-gate.log
@@ -222,7 +218,6 @@ jobs:
       # It gates our own diagnostics only; the comparison against the reference
       # implementation (tools/referee/diff) needs Java validators and is not run here.
       - name: Run pilot corpora gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./tests/corpus -run 'TestPilotCorpora' | tee pilot-corpora-gate.log
@@ -234,7 +229,6 @@ jobs:
 
       # The specification-examples gate on its own, for the same reason.
       - name: Run spec examples gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./tests/corpus -run 'TestSpecExamples' | tee spec-examples-gate.log
@@ -247,7 +241,6 @@ jobs:
       # The normative-identity gate alone, for the same reason: its one verdict
       # line names the counts, and a skip cannot hide behind a green suite.
       - name: Run pilot library identity gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./tests/identity -run 'TestPilotLibraryXMI' | tee pilot-library-xmi-gate.log
@@ -259,7 +252,6 @@ jobs:
 
       # The PSSM suite gates on their own, so a skip cannot hide behind a green suite.
       - name: Run PSSM suite gates
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -C tools -count=1 -v ./referee/pssm -run 'TestSuiteRead|TestSuiteClassification|TestEmitSuite' | tee pssm-gate.log
@@ -270,27 +262,23 @@ jobs:
 
       # Bucket counts only, never pass/fail; see docs/project/pssm-referee.md.
       - name: PSSM referee reproduces its baseline counts
-        if: 'full' != 'quick'
         run: go run -C tools ./cmd/pssm-referee -check
 
       # The transformation census's baseline lists the mapping classes the
       # pinned model declares; here the model is provisioned, so the baseline
       # is compared against a fresh extraction.
       - name: Transformation census lists what the pinned model contains
-        if: 'full' != 'quick'
         run: go run -C tools ./cmd/transformation-census -check -require-xmi
 
       # The graphical-notation census's baseline is compared against a fresh
       # extraction from the specification text the spec-examples step rendered.
       - name: Graphical notation census matches the pinned specification
-        if: 'full' != 'quick'
         run: go run -C tools ./cmd/notation-census -check -require-text
 
       # The migration of the PSSM suite to v2 notation on its own, so its report
       # totals are legible in the log and a skip must not pass; see
       # docs/project/pssm-migration.md.
       - name: Run PSSM migration gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./tests/corpus -run 'TestPSSMSuiteMigration' | tee pssm-migration-gate.log
@@ -302,7 +290,6 @@ jobs:
 
       # The fUML reader and classifier over the pinned models on their own, likewise.
       - name: Run fUML suite gates
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -C tools -count=1 -v ./referee/fuml -run 'TestSuite' | tee fuml-gate.log
@@ -313,13 +300,11 @@ jobs:
 
       # Bucket counts only, never pass/fail; see docs/project/fuml-referee.md.
       - name: fUML referee reproduces its baseline counts
-        if: 'full' != 'quick'
         run: go run -C tools ./cmd/fuml-referee -check
 
       # The RDF and api-json round-trip ratchets over every example on their own, so their per-verdict counts are
       # legible and a skip must not pass; they are an examples/ sweep, so the queue tier takes the construct-cover subset here too.
       - name: Run corpus round-trip gates
-        if: 'full' != 'quick'
         env:
           OPENSYSML_CORPUS_SUBSET: ${{ 'full' == 'queue' && 'construct-cover' || '' }}
         run: |
@@ -335,7 +320,6 @@ jobs:
       # The two element-form differentials walk every corpus against the pilot's export; they run
       # here race-free (the race rest shard skips them, see RACE_SHARD_SKIP) so the shard keeps to its hour.
       - name: Run element-form differential gates
-        if: 'full' == 'full'
         run: |
           set -o pipefail
           go test -count=1 -v ./internal/translate/export -run 'TestSymbolStructureMatchesGraphStructure$' | tee structure-differential-gate.log
@@ -347,7 +331,6 @@ jobs:
       # Re-run the solver gate on its own, as the corpus gate is, so a skip
       # cannot hide behind a green suite.
       - name: Run solver gate (Z3)
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl -run 'TestSolver|TestDiscovery|TestSolved|TestDivisor|TestCheck|TestSolve|TestConfigure|TestSynthesis|TestPinned|TestFixed|TestOptimize|TestOptimum' | tee solver-gate.log
@@ -359,7 +342,6 @@ jobs:
       # The differential gate compares the solver against the normative
       # evaluator; its summary counts make coverage drift reviewable in the log.
       - name: Run solver differential gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           go test -count=1 -v ./internal/exec/solve -run TestDifferential | tee differential-gate.log
@@ -373,7 +355,6 @@ jobs:
       # feature one of them refuses is reported rather than discovered by a user.
       # OPENSYSML_REQUIRE_SMT makes an absent solver a failure, not a skip.
       - name: Run solver portability gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           for solver in z3 cvc5; do
@@ -389,7 +370,6 @@ jobs:
       # The solver gate again against the second backend, not only the
       # portability subset: what z3 answers, cvc5 must answer too.
       - name: Run solver gate (cvc5)
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           OPENSYSML_SMT=cvc5 go test -count=1 -v ./internal/exec/solve ./internal/frontend/repl \
@@ -406,7 +386,6 @@ jobs:
       # exist, which is discovery's absent case, and the requirement flag is
       # dropped so a skip is the expected outcome here.
       - name: Run solver-absent gate
-        if: 'full' != 'quick'
         run: |
           set -o pipefail
           env -u OPENSYSML_REQUIRE_SMT OPENSYSML_SMT=/nonexistent/no-such-solver \
