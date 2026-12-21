@@ -46,7 +46,7 @@ func TestCompiledExtremumBudget(t *testing.T) {
 				exe, _ := fixtureCalc(t, s, name, target)
 				for _, x := range []string{"-3", "2", "3", "2305843009213693952", "-2305843009213693952", new(big.Int).Lsh(big.NewInt(1), 256).String()} {
 					for _, bits := range []int64{64, 66, 67, 310, 1024} {
-						if bits < 310 && (len(x) > 21 || strings.Contains(e, tiny)) {
+						if bits < 310 && len(x) > 21 {
 							continue
 						}
 						b := runtime.DefaultBudgets()

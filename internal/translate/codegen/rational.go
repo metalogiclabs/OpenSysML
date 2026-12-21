@@ -544,12 +544,15 @@ func (fc *funcCompiler) checkedFold(b Binary, x Expr) Expr {
 	}
 	m, v := leading(x)
 	lit, ok := v.(RealLit)
-	if !ok || lit.Rat == nil || lit.Rat.Num().BitLen()+lit.Rat.Denom().BitLen() <= 64 {
+	l, _ := bare(b.L).(RealLit)
+	r, _ := bare(b.R).(RealLit)
+	if !ok || lit.Rat == nil || (l.check == nil && r.check == nil && lit.Rat.Num().BitLen()+lit.Rat.Denom().BitLen() <= 64) {
 		return x
 	}
 	q := intLit(semantics.RatFloor(semantics.RatValue(lit.Rat)))
 	f := new(big.Rat).Sub(lit.Rat, new(big.Rat).SetInt(q.big()))
-	check := Binary{Op: ast.OpAdd, L: q, R: IntLit{}, T: TypeInt, Fraction: f}
+	q.check = l.check
+	check := Binary{Op: ast.OpAdd, L: q, R: IntLit{check: r.check}, T: TypeInt, Fraction: f}
 	return Let{Name: fc.temp(TypeInt).Name, Value: restep(m, check), In: v}
 }
 
@@ -786,6 +789,9 @@ func shiftFloor(n Expr, f *big.Rat, op ast.OperatorKind, other Expr, c *big.Rat,
 	}
 	shift := intLit(semantics.RatFloor(semantics.RatValue(sum)))
 	rem := new(big.Rat).Sub(sum, new(big.Rat).SetInt(shift.big()))
+	if lit, ok := bare(other).(RealLit); ok {
+		shift.check = lit.check
+	}
 	k := restep(m, shift)
 	if left {
 		return Binary{Op: ast.OpAdd, L: n, R: k, T: TypeInt, Fraction: rem}, rem
@@ -1081,18 +1087,18 @@ func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg, rationalFn bool
 	if !ok {
 		return nil, false
 	}
+	k, _ := leading(args[constIdx].Value)
+	var before int64
+	if constIdx == 0 {
+		before, k = k, 0
+	}
+
+	cmp, neg := ast.OpGt, ast.OpLe
+	if op == LibMinReal {
+		cmp, neg = ast.OpLt, ast.OpGe
+	}
 	if product, den, ok := scaledInteger(other); ok {
-		before, k := int64(0), int64(0)
-		if constIdx == 0 {
-			before, _ = leading(args[0].Value)
-		} else {
-			k, _ = leading(args[1].Value)
-		}
 		n, lets := fc.hoist(product, nil)
-		cmp := ast.OpGt
-		if op == LibMinReal {
-			cmp = ast.OpLt
-		}
 		threshold := new(big.Rat).Mul(c, new(big.Rat).SetInt(den))
 		winner := Binary{Op: ast.OpDiv, L: n, R: intLit(semantics.BigIntValue(den)), T: TypeReal, Dyadic: den, Exact: true}
 		out := Cond{C: fc.intAgainst(cmp, n, k, threshold), Then: winner, Else: lit, T: TypeReal, Extremum: true}
@@ -1107,16 +1113,7 @@ func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg, rationalFn bool
 	if other.Type() == TypeReal && otherExact == exactDouble {
 		other = exactWiden(other)
 	}
-	k, _ := leading(args[constIdx].Value)
-	var before int64
-	if constIdx == 0 {
-		before, k = k, 0
-	}
 	v, lets := fc.hoist(other, nil)
-	cmp, neg := ast.OpGt, ast.OpLe
-	if op == LibMinReal {
-		cmp, neg = ast.OpLt, ast.OpGe
-	}
 	realWins := func(x Expr) Expr {
 		return Unary{Op: ast.OpNot, X: fc.againstRational(neg, x, k, c), T: TypeBool}
 	}
@@ -1163,7 +1160,8 @@ func scaledInteger(x Expr) (Expr, *big.Int, bool) {
 		return nil, nil, false
 	}
 	for _, pair := range [][2]Expr{{b.L, b.R}, {b.R, b.L}} {
-		n, ok := widenedInt(bare(pair[0]))
+		a, operand := leading(pair[0])
+		n, ok := widenedInt(operand)
 		if !ok {
 			continue
 		}
@@ -1176,9 +1174,13 @@ func scaledInteger(x Expr) (Expr, *big.Int, bool) {
 			continue
 		}
 		// Preserve the operand steps still inside the multiplication.
-		a, _ := leading(pair[0])
+
 		k, _ := leading(pair[1])
-		mul := Binary{Op: ast.OpMul, L: restep(a, n), R: restep(k, intLit(semantics.BigIntValue(r.Num()))), T: TypeInt, Dyadic: d}
+		factor := intLit(semantics.BigIntValue(r.Num()))
+		if lit, ok := bare(pair[1]).(RealLit); ok {
+			factor.check = lit.check
+		}
+		mul := Binary{Op: ast.OpMul, L: restep(a, n), R: restep(k, factor), T: TypeInt, Dyadic: d}
 		return restep(m, mul), d, true
 	}
 	return nil, nil, false

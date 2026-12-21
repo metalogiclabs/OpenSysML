@@ -247,6 +247,12 @@ static inline sysml_integer sysml_scale_numerator(sysml_integer a, sysml_integer
  return n;
 }
 
+static inline sysml_integer sysml_checked_literal(sysml_integer value, const char *text, int64_t lower, int64_t reduced) {
+ int64_t bits = lower > sysml_max_integer_bits ? lower : reduced;
+ if (bits > sysml_max_integer_bits) sysml_failf("literal %s: rational size limit exceeded: the result needs at least %" PRId64 " bits of numerator and denominator, beyond the %" PRId64 "-bit size budget (raise OPENSYSML_MAX_INTEGER_BITS to allow more)", text, bits, sysml_max_integer_bits);
+ return value;
+}
+
 /* Shifting a reduced fraction by an integer leaves its denominator unchanged. */
 static inline sysml_integer sysml_floor_shift(sysml_integer a, sysml_integer b, bool minus, sysml_integer rem, sysml_integer den) {
 	sysml_integer q = sysml_big_sum(a, b, minus, false);

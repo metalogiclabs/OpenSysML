@@ -785,7 +785,9 @@ type cEmitter struct {
 // pure is an operand whose evaluation cannot fail, so its order is immaterial.
 func pure(x Expr) bool {
 	switch x := x.(type) {
-	case IntLit, RealLit, BoolLit, StrLit, EnumLit, Var, NullLit:
+	case IntLit:
+		return x.check == nil
+	case RealLit, BoolLit, StrLit, EnumLit, Var, NullLit:
 		return true
 	case ToReal:
 		return pure(x.X)
@@ -1298,6 +1300,10 @@ func cCmpQ(x Expr) string {
 
 // intLit is an Integer literal; one beyond int64 is a constant of the program.
 func (e *cEmitter) intLit(x IntLit) string {
+	if c := x.check; c != nil {
+		x.check = nil
+		return fmt.Sprintf("sysml_checked_literal(%s, %q, %d, %d)", e.intLit(x), c.Text, c.Lower, c.Reduced)
+	}
 	if x.Big == nil {
 		if x.Value == math.MinInt64 {
 			return "SYSML_I(INT64_MIN)"

@@ -317,13 +317,20 @@ type Expr interface {
 	Type() Type
 }
 
+type literalCheck struct {
+	Text           string
+	Lower, Reduced int64
+}
+
 // IntLit, RealLit and BoolLit are literals. An IntLit beyond int64 holds its
 // value in Big, Value then being zero.
 type IntLit struct {
+	check *literalCheck
 	Value int64
 	Big   *big.Int
 }
 type RealLit struct {
+	check *literalCheck
 	Value float64
 	// Rat is the exact Rational a decimal literal denotes; nil for a Real.
 	Rat *big.Rat
