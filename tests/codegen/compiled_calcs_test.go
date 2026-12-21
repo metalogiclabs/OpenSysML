@@ -1479,6 +1479,85 @@ func TestCompiledNumericalExactFunctionOperands(t *testing.T) {
 			in f : Boolean;
 			return : Boolean = (if f ? 0.1 else 1) + 0.2 == 0.3;
 		}
+		calc def FoldedOffset {
+			return : Integer = RealFunctions::floor((if true ? 0.3 else 0.2) + 0.00000000000000001);
+		}
+		calc def TimesOne {
+			in x : Integer;
+			return : Integer = RealFunctions::floor((NumericalFunctions::max(x, 0.3) - 0.00000000000000001) * 1.0);
+		}
+		calc def OneTimes {
+			in x : Integer;
+			return : Integer = RealFunctions::floor(1.0 * (NumericalFunctions::max(x, 0.3) - 0.00000000000000001));
+		}
+		calc def OverOne {
+			in x : Integer;
+			return : Integer = RealFunctions::floor((NumericalFunctions::max(x, 0.3) - 0.00000000000000001) / 1.0);
+		}
+		calc def OneOver {
+			in x : Integer;
+			return : Integer = RealFunctions::floor(1.0 / (NumericalFunctions::max(x, 0.3) - 0.00000000000000001));
+		}
+		calc def ShiftAfter {
+			in x : Integer;
+			return : Integer = RealFunctions::floor((NumericalFunctions::max(x, 0.3) - 0.00000000000000001) + 2.0);
+		}
+		calc def ShiftBefore {
+			in x : Integer;
+			return : Integer = RealFunctions::floor(2.0 + (NumericalFunctions::max(x, 0.3) - 0.00000000000000001));
+		}
+		calc def ShiftSubtract {
+			in x : Integer;
+			return : Integer = RealFunctions::floor((NumericalFunctions::max(x, 0.3) - 0.00000000000000001) - 2.0);
+		}
+		calc def ScaleAfter {
+			in x : Integer;
+			return : Integer = RealFunctions::floor((NumericalFunctions::max(x, 0.3) - 0.00000000000000001) * 2.0);
+		}
+		calc def ReverseSubtract {
+			in x : Integer;
+			return : Integer = RealFunctions::floor(2.0 - (NumericalFunctions::max(x, 0.3) - 0.00000000000000001));
+		}
+		calc def IntegerWinner {
+			in x : Real;
+			return : Integer = RealFunctions::floor(NumericalFunctions::max(x, 0.3) - 0.00000000000000001);
+		}
+		calc def NegatedBound {
+			in x : Real;
+			return : Integer = RealFunctions::floor(-NumericalFunctions::max(x, 1.00000000000000001));
+		}
+		calc def BoundText {
+			in x : Real;
+			return : String = RealFunctions::ToString(NumericalFunctions::max(x, 0.99999999999999999));
+		}
+		calc def ShiftedMinimum {
+			in x : Real;
+			return : Integer = RealFunctions::floor(NumericalFunctions::min(0.3, x) + 0.99999999999999999);
+		}
+		calc def FloorMaxDec {
+			in x : Real;
+			return : Integer = RealFunctions::floor(NumericalFunctions::max(RealFunctions::sqrt(x), 0.99999999999999999));
+		}
+		calc def RoundMinDec {
+			in x : Real;
+			return : Integer = RealFunctions::round(NumericalFunctions::min(RealFunctions::sqrt(x), 1.49999999999999999));
+		}
+		calc def RealMaxDec {
+			in x : Real;
+			return : Real = NumericalFunctions::max(x, 0.3);
+		}
+		calc def DecMinReal {
+			in x : Real;
+			return : Real = NumericalFunctions::min(0.3, x);
+		}
+		calc def FloorDecMaxReal {
+			in x : Real;
+			return : Integer = RealFunctions::floor(NumericalFunctions::max(0.99999999999999999, x));
+		}
+		calc def RoundRealMinDec {
+			in x : Real;
+			return : Integer = RealFunctions::round(NumericalFunctions::min(x, 1.49999999999999999));
+		}
 		calc def SqrtMaxDec {
 			in x : Real;
 			return : Real = NumericalFunctions::max(RealFunctions::sqrt(x), 0.3);
@@ -1557,6 +1636,41 @@ func TestCompiledNumericalExactFunctionOperands(t *testing.T) {
 				{compiledCase{"CondQuotEq", []string{"false", "1", "3"}}, false},
 				{compiledCase{"CondDecGtZero", []string{"true"}}, false},
 				{compiledCase{"CondDecGtZero", []string{"false"}}, false},
+				{compiledCase{"TimesOne", []string{"2"}}, false},
+				{compiledCase{"OneTimes", []string{"2"}}, false},
+				{compiledCase{"OverOne", []string{"2"}}, false},
+				{compiledCase{"OneOver", []string{"2"}}, true},
+				{compiledCase{"ShiftAfter", []string{"1"}}, false},
+				{compiledCase{"ShiftBefore", []string{"1"}}, false},
+				{compiledCase{"ShiftSubtract", []string{"1"}}, false},
+				{compiledCase{"ScaleAfter", []string{"1"}}, true},
+				{compiledCase{"ReverseSubtract", []string{"1"}}, true},
+				{compiledCase{"IntegerWinner", []string{"1"}}, false},
+				{compiledCase{"IntegerWinner", []string{"1.0"}}, false},
+				{compiledCase{"IntegerWinner", []string{"0"}}, false},
+				{compiledCase{"NegatedBound", []string{"0.0"}}, false},
+				{compiledCase{"NegatedBound", []string{"2.0"}}, false},
+				{compiledCase{"BoundText", []string{"0.0"}}, false},
+				{compiledCase{"BoundText", []string{"2.0"}}, false},
+				{compiledCase{"ShiftedMinimum", []string{"-1"}}, false},
+				{compiledCase{"ShiftedMinimum", []string{"-1.0"}}, false},
+				{compiledCase{"ShiftedMinimum", []string{"2"}}, false},
+				{compiledCase{"FloorMaxDec", []string{"0.0"}}, false},
+				{compiledCase{"FloorMaxDec", []string{"4.0"}}, false},
+				{compiledCase{"RoundMinDec", []string{"4.0"}}, false},
+				{compiledCase{"RoundMinDec", []string{"0.0"}}, false},
+				{compiledCase{"RealMaxDec", []string{"0.0"}}, false},
+				{compiledCase{"RealMaxDec", []string{"0.5"}}, false},
+				{compiledCase{"RealMaxDec", []string{"1"}}, false},
+				{compiledCase{"DecMinReal", []string{"1.0"}}, false},
+				{compiledCase{"DecMinReal", []string{"0.0"}}, false},
+				{compiledCase{"DecMinReal", []string{"0"}}, false},
+				{compiledCase{"FloorDecMaxReal", []string{"0.0"}}, false},
+				{compiledCase{"FloorDecMaxReal", []string{"1.0"}}, false},
+				{compiledCase{"FloorDecMaxReal", []string{"2"}}, false},
+				{compiledCase{"RoundRealMinDec", []string{"2.0"}}, false},
+				{compiledCase{"RoundRealMinDec", []string{"1.0"}}, false},
+				{compiledCase{"RoundRealMinDec", []string{"0"}}, false},
 				{compiledCase{"SqrtMaxDec", []string{"1.0"}}, false},
 				{compiledCase{"SqrtMaxDec", []string{"0.0"}}, false},
 				{compiledCase{"SqrtMaxDec", []string{"0.09"}}, false},
@@ -1580,6 +1694,10 @@ func TestCompiledNumericalExactFunctionOperands(t *testing.T) {
 			}
 			// Step-budget parity for split conditional decimal comparison, equality, arithmetic, and abs/min/max.
 			for _, sc := range []compiledCase{
+				{"FoldedOffset", nil},
+				{"TimesOne", []string{"2"}},
+				{"OneTimes", []string{"2"}},
+				{"OverOne", []string{"2"}},
 				{"CondDecGtZero", []string{"true"}},
 				{"CondDecGtZero", []string{"false"}},
 				{"CondDecEq", []string{"true"}},
@@ -1615,6 +1733,31 @@ func TestCompiledNumericalExactFunctionOperands(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			t.Setenv(runtime.MaxStepsEnvVar, strconv.FormatInt(runtime.DefaultBudgets().MaxSteps, 10))
+			// The offset needs 115 bits at x=2. Adding two needs another bit.
+			for _, name := range []string{"TimesOne", "OneTimes", "OverOne", "ShiftAfter", "ShiftBefore", "ShiftSubtract"} {
+				exe, _ := fixtureCalc(t, s, name, target)
+				for _, input := range []string{"0", "2"} {
+					c := compiledCase{name, []string{input}}
+					for _, bits := range []int64{64, 111, 112, 114, 115, 116} {
+						b := runtime.DefaultBudgets()
+						b.MaxIntegerBits = bits
+						if err := s.SetBudgets(b); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv(runtime.MaxIntegerBitsEnvVar, strconv.FormatInt(bits, 10))
+						want, we := interpreted(t, s, c)
+						got, ge := compiledRun(t, exe, c)
+						if got != want || ge != we {
+							t.Errorf("%v at %d bits: got (%q, %q), want (%q, %q)", c, bits, got, ge, want, we)
+						}
+					}
+				}
+			}
+			if err := s.SetBudgets(runtime.DefaultBudgets()); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(runtime.MaxIntegerBitsEnvVar, strconv.FormatInt(runtime.DefaultMaxIntegerBits, 10))
 			// Real-shaped x + 1.0 against decimal constant refuses at compile time, as on develop.
 			rs := repl.NewSession()
 			rs.Submit(`package RefusedSum {

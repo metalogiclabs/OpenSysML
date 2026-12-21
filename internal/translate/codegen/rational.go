@@ -522,6 +522,23 @@ func restep(m int64, x Expr) Expr {
 	return Steps{N: m, X: x}
 }
 
+// checkedFold preserves the size check of an arithmetic operation folded
+// only after selecting a branch. The interpreter still evaluates it at run time.
+func (fc *funcCompiler) checkedFold(b Binary, x Expr) Expr {
+	if b.T != TypeReal || !isArithmetic(b.Op) {
+		return x
+	}
+	m, v := leading(x)
+	lit, ok := v.(RealLit)
+	if !ok || lit.Rat == nil || lit.Rat.Num().BitLen()+lit.Rat.Denom().BitLen() <= 64 {
+		return x
+	}
+	q := intLit(semantics.RatFloor(semantics.RatValue(lit.Rat)))
+	f := new(big.Rat).Sub(lit.Rat, new(big.Rat).SetInt(q.big()))
+	check := Binary{Op: ast.OpAdd, L: q, R: IntLit{}, T: TypeInt, Fraction: f}
+	return Let{Name: fc.temp(TypeInt).Name, Value: restep(m, check), In: v}
+}
+
 // overSplit applies exact to b over each branch of a split operand. A right
 // operand evaluates per branch after the left; a left evaluates once before it.
 func (fc *funcCompiler) overSplit(b Binary, exact func(Binary) (Expr, string)) (Expr, bool) {
@@ -540,14 +557,13 @@ func (fc *funcCompiler) overSplit(b Binary, exact func(Binary) (Expr, string)) (
 		out := mapSplit(b.L, b.T, condSplit, func(v Expr) Expr {
 			if r, ok := bare(v).(Refusal); ok {
 				m, _ := leading(v)
-				r.T = b.T
-				return restep(m, r)
+				return restep(m, fc.forwardRefusal(r, b, b.R, true))
 			}
 			c := b
 			c.L = v
 			if x, why := exact(c); why == "" {
 				okCount++
-				return x
+				return fc.checkedFold(c, x)
 			}
 			return fc.settle(c, exact)
 		})
@@ -570,14 +586,13 @@ func (fc *funcCompiler) overSplit(b Binary, exact func(Binary) (Expr, string)) (
 	var x Expr = restep(m, mapSplit(b.R, b.T, condSplit, func(v Expr) Expr {
 		if r, ok := bare(v).(Refusal); ok {
 			k, _ := leading(v)
-			r.T = b.T
-			return restep(k, r)
+			return restep(k, fc.forwardRefusal(r, b, lhs, false))
 		}
 		c := b
 		c.L, c.R = lhs, v
 		if res, why := exact(c); why == "" {
 			okCount++
-			return res
+			return fc.checkedFold(c, res)
 		}
 		return fc.settle(c, exact)
 	}))
@@ -621,6 +636,15 @@ func hasSplit(x Expr, condSplit bool) bool {
 	return false
 }
 
+// mapBound keeps branch-local checks before the consumer of the folded value.
+func mapBound(x Expr, f func(Expr) Expr) Expr {
+	if l, ok := x.(Let); ok {
+		l.In = mapBound(l.In, f)
+		return l
+	}
+	return f(x)
+}
+
 // mapSplit applies f to each leaf branch of x's split, with result type t.
 func mapSplit(x Expr, t Type, condSplit bool, f func(Expr) Expr) Expr {
 	switch w := x.(type) {
@@ -635,7 +659,7 @@ func mapSplit(x Expr, t Type, condSplit bool, f func(Expr) Expr) Expr {
 		return w
 	case Cond:
 		if condSplit {
-			w.Then, w.Else, w.T = f(w.Then), f(w.Else), t
+			w.Then, w.Else, w.T = mapBound(w.Then, f), mapBound(w.Else, f), t
 			return w
 		}
 	}
@@ -649,7 +673,11 @@ func (fc *funcCompiler) settle(b Binary, exact func(Binary) (Expr, string)) Expr
 		return x
 	}
 	if b.Op != ast.OpDiv && b.Op != ast.OpMod {
-		return fc.refuse(why, b.T, b.L, b.R)
+		refusal := fc.refuse(why, b.T, b.L, b.R)
+		if b.T == TypeReal && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
+			refusal.Floor, refusal.Fraction = floorOffset(b)
+		}
+		return refusal
 	}
 	// A zero divisor fails as the interpreter's does, before the quotient is refused.
 	l, lets := fc.hoist(b.L, nil)
@@ -659,9 +687,55 @@ func (fc *funcCompiler) settle(b Binary, exact func(Binary) (Expr, string)) Expr
 	return bound(Cond{C: Binary{Op: ast.OpEq, L: r, R: RealLit{}, T: TypeBool}, Then: zero, Else: fc.refuse(why, b.T), T: b.T}, lets)
 }
 
+// forwardRefusal keeps a floor only through whole shifts and identities.
+// For a right-hand refusal the caller already accounts for the left steps.
+func (fc *funcCompiler) forwardRefusal(r Refusal, b Binary, other Expr, left bool) Refusal {
+	floor := r.Floor
+	r.T, r.Floor = b.T, nil
+	if floor == nil || b.T != TypeReal {
+		return r
+	}
+	c, ok := constRat(other)
+	if !ok || !c.IsInt() {
+		return r
+	}
+	m, _ := leading(other)
+	switch {
+	case b.Op == ast.OpAdd || left && b.Op == ast.OpSub:
+		// floor(y + n) = floor(y) + n for every integer n.
+		shift := restep(m, intLit(semantics.BigIntValue(c.Num())))
+		r.Floor = Binary{Op: b.Op, L: floor, R: shift, T: TypeInt, Fraction: r.Fraction}
+	case b.Op == ast.OpMul || left && b.Op == ast.OpDiv:
+		if c.Num().Cmp(big.NewInt(1)) == 0 {
+			r.Floor = floor
+			if m != 0 {
+				r.Floor = fc.then(floor, m)
+			}
+		}
+	}
+	return r
+}
+
+// floorOffset uses floor(n + c) = n + floor(c) for an Integer n.
+// Negate the offset before flooring a difference, including at zero.
+func floorOffset(b Binary) (Expr, *big.Rat) {
+	n, ok := widenedInt(b.L)
+	c, constant := constRat(b.R)
+	if !ok || !constant {
+		return nil, nil
+	}
+	if b.Op == ast.OpSub {
+		c = new(big.Rat).Neg(c)
+	}
+	m, _ := leading(b.R)
+	offset := intLit(semantics.RatFloor(semantics.RatValue(c)))
+	fraction := new(big.Rat).Sub(c, new(big.Rat).SetInt(offset.big()))
+	return Binary{Op: ast.OpAdd, L: n, R: restep(m, offset), T: TypeInt, Fraction: fraction}, fraction
+}
+
 // refuse is a run-time failure of type t once operands are evaluated:
 // compiled code cannot compute why.
-func (fc *funcCompiler) refuse(why string, t Type, operands ...Expr) Expr {
+func (fc *funcCompiler) refuse(why string, t Type, operands ...Expr) Refusal {
 	fc.c.collections = true
 	return Refusal{Operands: operands, Parts: []string{"unsupported: " + why}, T: t}
 }
@@ -803,6 +877,10 @@ func (fc *funcCompiler) meetsExact(l, r Expr) bool {
 
 // rationalNeg is `-x` over Reals; an exact zero negates to itself.
 func (fc *funcCompiler) rationalNeg(x Expr) Expr {
+	// Negate the selected value while its exact literal is still visible.
+	if hasCond(x) && fc.exactness(x) == exactRational && condLeaves(x) <= maxCondSplitLeaves {
+		return mapSplit(x, TypeReal, true, fc.rationalNeg)
+	}
 	if fc.exactness(x) == binary64 {
 		return Unary{Op: ast.OpNeg, X: x, T: TypeReal}
 	}
@@ -818,9 +896,23 @@ func (fc *funcCompiler) rationalNeg(x Expr) Expr {
 	return Unary{Op: ast.OpNeg, X: x, T: TypeReal, Exact: true}
 }
 
-// foldExactLibCall folds exact abs/min/max over constant Rational operands.
+// foldExactLibCall evaluates constant operands before conversion to binary64.
 func foldExactLibCall(op LibOp, args []Arg) (Expr, bool) {
 	switch op {
+	case LibFloor, LibRound, LibRealToString:
+		c, ok := constRat(args[0].Value)
+		if !ok {
+			return nil, false
+		}
+		m, _ := leading(args[0].Value)
+		if op == LibRealToString {
+			return restep(m, StrLit{Value: semantics.FormatConst(semantics.RatValue(c))}), true
+		}
+		round := semantics.RatFloor
+		if op == LibRound {
+			round = semantics.RatRound
+		}
+		return restep(m, intLit(round(semantics.RatValue(c)))), true
 	case LibAbsReal:
 		if len(args) != 1 {
 			return nil, false
@@ -861,7 +953,7 @@ func foldExactLibCall(op LibOp, args []Arg) (Expr, bool) {
 
 // exactConstExtremum compiles exact min/max of an Integer or representable Real
 // against an exact Rational constant as an exact comparison and conditional.
-func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg) (Expr, bool) {
+func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg, rationalFn bool) (Expr, bool) {
 	if (op != LibMinReal && op != LibMaxReal) || len(args) != 2 {
 		return nil, false
 	}
@@ -883,33 +975,44 @@ func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg) (Expr, bool) {
 	if !ok {
 		return nil, false
 	}
-	if other.Type() != TypeInt && (other.Type() != TypeReal || fc.exactness(other) != binary64) {
+	if other.Type() != TypeInt && (fc.exactness(other) != binary64 ||
+		(other.Type() != TypeReal && (other.Type() != TypeNum || rationalFn))) {
 		return nil, false
 	}
-	var lets []Let
-	v, lets := fc.hoist(other, lets)
 	k, _ := leading(args[constIdx].Value)
-	var cond, then Expr
-	if v.Type() == TypeInt {
-		cmpOp := ast.OpGt
-		if op == LibMinReal {
-			cmpOp = ast.OpLt
-		}
-		cond = fc.intAgainst(cmpOp, v, k, c)
+	var before int64
+	if constIdx == 0 {
+		before, k = k, 0
+	}
+	v, lets := fc.hoist(other, nil)
+	cmp, neg := ast.OpGt, ast.OpLe
+	if op == LibMinReal {
+		cmp, neg = ast.OpLt, ast.OpGe
+	}
+	realWins := func(x Expr) Expr {
+		return Unary{Op: ast.OpNot, X: fc.againstRational(neg, x, k, c), T: TypeBool}
+	}
+	var cond Expr
+	then := v
+	switch v.Type() {
+	case TypeInt:
+		cond = fc.intAgainst(cmp, v, k, c)
 		then = ToReal{X: v, Exact: true}
-	} else {
-		negOp := ast.OpLe
-		if op == LibMinReal {
-			negOp = ast.OpGe
-		}
-		cond = Unary{Op: ast.OpNot, X: fc.againstRational(negOp, v, k, c), T: TypeBool}
-		then = v
+	case TypeNum:
+		// A Real parameter may hold an Integer. Compare in its own
+		// domain before widening only the winning operand.
+		cond = fc.split([]Expr{v},
+			func(vs []Expr) Expr { return fc.intAgainst(cmp, asInt(vs[0]), k, c) },
+			func(vs []Expr) Expr { return realWins(asReal(vs[0])) }, TypeBool)
+		// The winning Integer remains exact for subsequent arithmetic.
+		then = fc.split([]Expr{v},
+			func(vs []Expr) Expr { return ToReal{X: asInt(vs[0]), Exact: true} },
+			func(vs []Expr) Expr { return asReal(vs[0]) }, TypeReal)
+	default:
+		cond = realWins(v)
 	}
-	var out Expr = Cond{C: cond, Then: then, Else: lit, T: TypeReal}
-	for i := len(lets) - 1; i >= 0; i-- {
-		out = Let{Name: lets[i].Name, Value: lets[i].Value, In: out}
-	}
-	return out, true
+	out := Cond{C: cond, Then: then, Else: lit, T: TypeReal}
+	return restep(before, bound(out, lets)), true
 }
 
 // exactOperands refuses the collection operation what over Real elements the
