@@ -1359,6 +1359,18 @@ func (e *cEmitter) unary(x Unary) string {
 }
 
 func (e *cEmitter) binary(x Binary) string {
+	if x.Dyadic != nil {
+		k := x.Dyadic.BitLen() - 1
+		if x.Op == ast.OpMul {
+			return e.sequenced([]Expr{x.L, x.R}, func(v []string) string { return fmt.Sprintf("sysml_scale_numerator(%s, %s, %d)", v[0], v[1], k) })
+		}
+		switch x.Projection {
+		case LibRealToString:
+			return fmt.Sprintf("sysml_scale_string(%s, %d)", e.expr(x.L), k)
+		case LibFloor, LibRound:
+			return fmt.Sprintf("sysml_scale_int(%s, %s, %t)", e.expr(x.L), e.expr(x.R), x.Projection == LibRound)
+		}
+	}
 	if x.Fraction != nil {
 		n, d := x.fractionTerms()
 		return e.sequenced([]Expr{x.L, x.R}, func(v []string) string {

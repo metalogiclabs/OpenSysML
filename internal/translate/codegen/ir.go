@@ -345,9 +345,14 @@ type Binary struct {
 	// Fraction restores the reduced fractional part of a projected floor
 	// for the Rational size check on an integer sum or difference.
 	Fraction *big.Rat
-	Op       ast.OperatorKind
-	L, R     Expr
-	T        Type
+	// Dyadic is the positive power-of-two denominator of a scaled Integer.
+	// Multiplication checks the reduced size but keeps the full numerator.
+	// Division projects the selected numerator only at its consumer.
+	Dyadic     *big.Int
+	Projection LibOp
+	Op         ast.OperatorKind
+	L, R       Expr
+	T          Type
 	// Exact is a Rational operation over operands binary64 holds exactly,
 	// computed as one correctly rounded binary64 operation; an Integer
 	// quotient is then compared exactly against a whole number.

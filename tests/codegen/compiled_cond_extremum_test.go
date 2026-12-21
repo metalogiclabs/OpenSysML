@@ -79,11 +79,14 @@ func TestCompiledCondExtremumOperands(t *testing.T) {
 		{"CondFloorMaxSubTinyTwice", []string{"0"}},
 		{"FloorMaxSubTinyThrice", []string{"2"}},
 		{"TextMaxHalfAt53", []string{"9007199254740991"}},
+		{"TextMaxTinyPow2", []string{"0"}},
+		{"TextMaxTinyPow2", []string{"-3"}},
+		{"TextMaxTinyPow2", []string{"3"}},
 	}
 
 	for _, target := range []codegen.Target{codegen.TargetC, codegen.TargetGo} {
 		t.Run(string(target), func(t *testing.T) {
-			for _, name := range []string{"ScaleByPow2Eq", "TextMaxTinyPow2"} {
+			for _, name := range []string{"ScaleByPow2Eq"} {
 				if _, err := compileCalc(s, "Compiled::"+name, target); err == nil {
 					t.Errorf("%s compiled, want compile-time refusal", name)
 				}

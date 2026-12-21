@@ -1715,7 +1715,7 @@ func TestCompiledNumericalExactFunctionOperands(t *testing.T) {
 				{compiledCase{"ShiftBefore", []string{"1"}}, false},
 				{compiledCase{"ShiftSubtract", []string{"1"}}, false},
 				{compiledCase{"ScaleAfter", []string{"1"}}, true},
-				{compiledCase{"ReverseSubtract", []string{"1"}}, true},
+				{compiledCase{"ReverseSubtract", []string{"1"}}, false},
 				{compiledCase{"IntegerWinner", []string{"1"}}, false},
 				{compiledCase{"IntegerWinner", []string{"1.0"}}, false},
 				{compiledCase{"IntegerWinner", []string{"0"}}, false},

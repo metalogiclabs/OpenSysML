@@ -2063,6 +2063,12 @@ func (fc *funcCompiler) splitExactLibCall(fqn string, params []string, args []Ar
 				return w, nil
 			}
 		case Refusal:
+			if inExtremum && (fqn == "BaseFunctions::ToString" || fqn == "RealFunctions::ToString") && w.Floor != nil {
+				if w.Fraction != nil && w.Fraction.Sign() == 0 {
+					return Binary{Op: ast.OpDiv, L: w.Floor, R: IntLit{Value: 1}, Dyadic: big.NewInt(1), Projection: LibRealToString, T: TypeString}, nil
+				}
+				return nil, fc.unsupported("ToString of an unrepresentable exact Rational offset")
+			}
 			if fqn == "RealFunctions::floor" && w.Floor != nil {
 				return w.Floor, nil
 			}

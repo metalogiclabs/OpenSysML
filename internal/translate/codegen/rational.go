@@ -703,7 +703,7 @@ func (fc *funcCompiler) settle(b Binary, exact func(Binary) (Expr, string)) Expr
 	return bound(Cond{C: Binary{Op: ast.OpEq, L: r, R: RealLit{}, T: TypeBool}, Then: zero, Else: fc.refuse(why, b.T), T: b.T}, lets)
 }
 
-// forwardRefusal keeps a floor only through whole shifts and identities.
+// forwardRefusal retains the checked floor through constant shifts and identities.
 // For a right-hand refusal the caller already accounts for the left steps.
 func (fc *funcCompiler) forwardRefusal(r Refusal, b Binary, other Expr, left bool) Refusal {
 	floor, frac := r.Floor, r.Fraction
@@ -716,17 +716,8 @@ func (fc *funcCompiler) forwardRefusal(r Refusal, b Binary, other Expr, left boo
 		return r
 	}
 	m, _ := leading(other)
-	if frac != nil && (b.Op == ast.OpAdd || left && b.Op == ast.OpSub) {
-		sum := new(big.Rat).Set(frac)
-		if b.Op == ast.OpSub {
-			sum.Sub(sum, c)
-		} else {
-			sum.Add(sum, c)
-		}
-		shift := intLit(semantics.RatFloor(semantics.RatValue(sum)))
-		rem := new(big.Rat).Sub(sum, new(big.Rat).SetInt(shift.big()))
-		r.Floor = Binary{Op: ast.OpAdd, L: floor, R: restep(m, shift), T: TypeInt, Fraction: rem}
-		r.Fraction = rem
+	if frac != nil && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
+		r.Floor, r.Fraction = shiftFloor(floor, frac, b.Op, other, c, left)
 		return r
 	}
 	if !c.IsInt() {
@@ -750,72 +741,56 @@ func (fc *funcCompiler) forwardRefusal(r Refusal, b Binary, other Expr, left boo
 	return r
 }
 
-// intPlusConst decomposes n, n ± c, or c + n (recursively) into a widened
-// Integer n, constant rational offset c, and total leading step count.
-func intPlusConst(x Expr) (int64, Expr, *big.Rat, bool) {
+// floorParts represents x as floor(x) + f, with 0 <= f < 1. Keep each
+// intermediate floor in the tree: even cancelling offsets must pay the
+// Rational size check before the next operation executes.
+func floorParts(x Expr) (Expr, *big.Rat) {
 	m, v := leading(x)
 	if n, ok := widenedInt(v); ok {
-		return m, n, new(big.Rat), true
+		return restep(m, n), new(big.Rat)
 	}
-	b, ok := v.(Binary)
-	if !ok || b.T != TypeReal || (b.Op != ast.OpAdd && b.Op != ast.OpSub) {
-		return 0, nil, nil, false
-	}
-	if ml, n, c1, ok := intPlusConst(b.L); ok {
-		if c2, ok := constRat(b.R); ok {
-			mr, _ := leading(b.R)
-			c := new(big.Rat).Set(c1)
-			if b.Op == ast.OpSub {
-				c.Sub(c, c2)
-			} else {
-				c.Add(c, c2)
-			}
-			return m + ml + mr, n, c, true
-		}
-	}
-	if b.Op == ast.OpAdd {
-		if c1, ok := constRat(b.L); ok {
-			if mr, n, c2, ok := intPlusConst(b.R); ok {
-				ml, _ := leading(b.L)
-				return m + ml + mr, n, new(big.Rat).Add(c1, c2), true
-			}
-		}
-	}
-	return 0, nil, nil, false
-}
-
-// floorOffset uses floor(n + c) = n + floor(c) and floor(c ± n) = floor(c) ± n.
-// Negate the offset before flooring a right-hand difference, including at zero.
-func floorOffset(b Binary) (Expr, *big.Rat) {
-	if ml, n, c1, ok := intPlusConst(b.L); ok {
-		if c2, constant := constRat(b.R); constant {
-			mr, _ := leading(b.R)
-			c := new(big.Rat).Set(c1)
-			if b.Op == ast.OpSub {
-				c.Sub(c, c2)
-			} else {
-				c.Add(c, c2)
-			}
-			offset := intLit(semantics.RatFloor(semantics.RatValue(c)))
-			fraction := new(big.Rat).Sub(c, new(big.Rat).SetInt(offset.big()))
-			return Binary{Op: ast.OpAdd, L: restep(ml, n), R: restep(mr, offset), T: TypeInt, Fraction: fraction}, fraction
-		}
-	}
-	if c1, constant := constRat(b.L); constant {
-		if mr, n, c2, ok := intPlusConst(b.R); ok {
-			ml, _ := leading(b.L)
-			c := new(big.Rat).Set(c1)
-			if b.Op == ast.OpSub {
-				c.Sub(c, c2)
-			} else {
-				c.Add(c, c2)
-			}
-			offset := intLit(semantics.RatFloor(semantics.RatValue(c)))
-			fraction := new(big.Rat).Sub(c, new(big.Rat).SetInt(offset.big()))
-			return Binary{Op: b.Op, L: restep(ml, offset), R: restep(mr, n), T: TypeInt, Fraction: fraction}, fraction
+	if b, ok := v.(Binary); ok && b.T == TypeReal && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
+		if floor, f := floorOffset(b); floor != nil {
+			return restep(m, floor), f
 		}
 	}
 	return nil, nil
+}
+
+func floorOffset(b Binary) (Expr, *big.Rat) {
+	if c, ok := constRat(b.R); ok {
+		if n, f := floorParts(b.L); n != nil {
+			return shiftFloor(n, f, b.Op, b.R, c, true)
+		}
+	}
+	if c, ok := constRat(b.L); ok {
+		if n, f := floorParts(b.R); n != nil {
+			return shiftFloor(n, f, b.Op, b.L, c, false)
+		}
+	}
+	return nil, nil
+}
+
+// shiftFloor combines just the fractional parts. For c - (n + f) the
+// result is floor(c - f) - n, with the constant evaluated first.
+func shiftFloor(n Expr, f *big.Rat, op ast.OperatorKind, other Expr, c *big.Rat, left bool) (Expr, *big.Rat) {
+	m, _ := leading(other)
+	sum := new(big.Rat)
+	switch {
+	case op == ast.OpAdd:
+		sum.Add(f, c)
+	case left:
+		sum.Sub(f, c)
+	default:
+		sum.Sub(c, f)
+	}
+	shift := intLit(semantics.RatFloor(semantics.RatValue(sum)))
+	rem := new(big.Rat).Sub(sum, new(big.Rat).SetInt(shift.big()))
+	k := restep(m, shift)
+	if left {
+		return Binary{Op: ast.OpAdd, L: n, R: k, T: TypeInt, Fraction: rem}, rem
+	}
+	return Binary{Op: op, L: k, R: n, T: TypeInt, Fraction: rem}, rem
 }
 
 var halfRat = big.NewRat(1, 2)
@@ -1006,10 +981,23 @@ func (fc *funcCompiler) rationalNeg(x Expr) Expr {
 func (fc *funcCompiler) foldExactLibCall(op LibOp, args []Arg) (Expr, bool) {
 	switch op {
 	case LibFloor, LibRound, LibRealToString:
+		if m, v := leading(args[0].Value); v != nil {
+			if q, ok := v.(Binary); ok && q.Dyadic != nil && q.Op == ast.OpDiv {
+				q.Projection = op
+				q.T = TypeInt
+				if op == LibRealToString {
+					q.T = TypeString
+				}
+				return restep(m, q), true
+			}
+		}
 		c, ok := constRat(args[0].Value)
 		if !ok {
 			if op == LibFloor || op == LibRound {
 				if m, v := leading(args[0].Value); v != nil {
+					if n, ok := widenedInt(v); ok {
+						return restep(m, n), true
+					}
 					if b, ok := v.(Binary); ok && b.T == TypeReal && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
 						if floor, fraction := floorOffset(b); floor != nil {
 							if op == LibRound {
@@ -1093,6 +1081,23 @@ func (fc *funcCompiler) exactConstExtremum(op LibOp, args []Arg, rationalFn bool
 	if !ok {
 		return nil, false
 	}
+	if product, den, ok := scaledInteger(other); ok {
+		before, k := int64(0), int64(0)
+		if constIdx == 0 {
+			before, _ = leading(args[0].Value)
+		} else {
+			k, _ = leading(args[1].Value)
+		}
+		n, lets := fc.hoist(product, nil)
+		cmp := ast.OpGt
+		if op == LibMinReal {
+			cmp = ast.OpLt
+		}
+		threshold := new(big.Rat).Mul(c, new(big.Rat).SetInt(den))
+		winner := Binary{Op: ast.OpDiv, L: n, R: intLit(semantics.BigIntValue(den)), T: TypeReal, Dyadic: den, Exact: true}
+		out := Cond{C: fc.intAgainst(cmp, n, k, threshold), Then: winner, Else: lit, T: TypeReal, Extremum: true}
+		return restep(before, bound(out, lets)), true
+	}
 	otherExact := fc.exactness(other)
 	if other.Type() != TypeInt &&
 		(other.Type() != TypeReal || (otherExact != binary64 && otherExact != exactDouble)) &&
@@ -1147,4 +1152,34 @@ func (fc *funcCompiler) exactOperands(what string, operands ...Expr) error {
 		}
 	}
 	return nil
+}
+
+// scaledInteger recognizes n * (p / 2^k) without assuming that n or the
+// product fits in binary64. Keep the comparison in the numerator's domain.
+func scaledInteger(x Expr) (Expr, *big.Int, bool) {
+	m, v := leading(x)
+	b, ok := v.(Binary)
+	if !ok || b.Op != ast.OpMul || b.T != TypeReal || !b.Exact {
+		return nil, nil, false
+	}
+	for _, pair := range [][2]Expr{{b.L, b.R}, {b.R, b.L}} {
+		n, ok := widenedInt(bare(pair[0]))
+		if !ok {
+			continue
+		}
+		r, ok := constRat(pair[1])
+		if !ok {
+			continue
+		}
+		d := r.Denom()
+		if d.BitLen()-1 != int(d.TrailingZeroBits()) {
+			continue
+		}
+		// Preserve the operand steps still inside the multiplication.
+		a, _ := leading(pair[0])
+		k, _ := leading(pair[1])
+		mul := Binary{Op: ast.OpMul, L: restep(a, n), R: restep(k, intLit(semantics.BigIntValue(r.Num()))), T: TypeInt, Dyadic: d}
+		return restep(m, mul), d, true
+	}
+	return nil, nil, false
 }

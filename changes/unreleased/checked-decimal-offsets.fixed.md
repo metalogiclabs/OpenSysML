@@ -1,0 +1,1 @@
+- Compiled C and Go keep intermediate rational size checks when decimal offsets cancel. Integer winners and power-of-two fractions in decimal minima and maxima retain their exact values through rounding and string conversion.
